@@ -6,6 +6,8 @@
 
 ## 0. 状态标记
 
+本地 Word / EPUB 解包使用 `@zip.js/zip.js` 2.25.1（BSD-3-Clause），仅在打开相应格式时加载。发行包内附原许可。正文结构按 Word 主文档和 EPUB 书脊分别解析。[随包许可](../packages/web/public/licenses/zip-js.txt) · [格式设计与规范来源](MANUSCRIPT-ANALYSIS.md)
+
 | 标记 | 含义 |
 | --- | --- |
 | 已读原文 | 已打开该页面并读到相关原文，结论可引用 |

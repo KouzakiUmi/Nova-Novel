@@ -16,4 +16,8 @@
 
 执行记录与实际覆盖的验证收在 [实现与验收状态](IMPLEMENTATION.md)。
 
+新修改的正文来源事件在作者改写后标记为作者设定，历史引文保留以供核对。有一类旧数据无法完全辨别：旧版本已人工改写、同时保留旧引文的事件没有记录来源变化。读取旧库时只能沿用已有的引文记录；再次编辑后会保存明确的来源。
+
 格式依据包括 [W3C 的 EPUB 书脊定义](https://www.w3.org/TR/epub-33/#sec-spine-elem) 与 [Microsoft 的 WordprocessingML 正文结构](https://learn.microsoft.com/en-us/office/open-xml/word/how-to-open-and-add-text-to-a-word-processing-document)。
+
+对粘贴文本、TXT 和 Markdown，作者可以选择把原文作为单篇文章读入，以保留有意写入正文的标题、分隔线与目录字样。一篇文章保存为一章一场，沿用单场 400 万字符上限。结构化文件的余稿在作者主动编辑之前保留源章场对象。篇幅和词语共现把只有空格或制表符的行也视为空行；跳转时仍需回查已有书稿的原文锚点。
