@@ -1,0 +1,22 @@
+.format-tools .directory-opener { display: none; width: auto; gap: 4px; padding-inline: 6px; }
+.is-focus .format-tools .directory-opener { display: inline-flex; }
+@media (max-width: 800px) {
+  .format-tools .directory-opener { display: inline-flex; }
+}
+.directory-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(380px, calc(100vw - 36px));
+  height: min(580px, 76vh);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 16px 60px rgb(30 35 28 / 20%);
+}
+.directory-total { margin-left: auto; color: var(--muted); font-size: calc(13px * var(--ui-scale)); font-weight: 400; }
+.directory-status, .directory-pages { display: flex; align-items: center; justify-content: space-between; gap: 4px; color: var(--muted); font-size: calc(13px * var(--ui-scale)); }
+.directory-status { margin: 0 10px 6px; flex-wrap: wrap; }
+.directory-pages { padding: 4px 10px; border-top: 1px solid var(--line); }
+.scene-tree .chapter-row strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.scene-tree .chapter-row > :is(svg, span) { flex: none; }
+.scene-tree .scene-row + .chapter-row { margin-top: 8px; }

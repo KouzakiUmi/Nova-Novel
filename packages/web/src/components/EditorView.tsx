@@ -27,7 +27,7 @@ import {
   Quote,
   Redo2,
   Save,
-  Search,
+  ListTree,
   Send,
   Sparkles,
   Square,
@@ -41,6 +41,7 @@ import { AnnotationPanel, type AnnotationDraftRange } from "./AnnotationPanel";
 import { RevisionPanel } from "./RevisionPanel";
 import { api } from "../lib/api";
 import { WritingModelPicker } from "./WritingModelPicker";
+import { SceneDirectory } from "./SceneDirectory";
 import { readAppearance } from "../lib/appearance";
 
 interface GenerationHandle {
@@ -149,8 +150,7 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
   const [sceneIntent, setSceneIntent] = useState<SceneWritingIntent>("action");
   const [taskNote, setTaskNote] = useState("");
   const [lastAction, setLastAction] = useState<"accepted" | "reviewed" | null>(null);
-  const [sceneFilter, setSceneFilter] = useState("");
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [directoryOpen, setDirectoryOpen] = useState(false);
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractBundle, setExtractBundle] = useState<ExtractedLedgerBundle | null>(null);
   const [nextSceneBusy, setNextSceneBusy] = useState(false);
@@ -435,28 +435,13 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
     setTaskNote("已采用到正文，可以随时撤销。");
   };
 
-  const chapters = snapshot.chapters.map((chapter) => ({ chapter, scenes: snapshot.scenes.filter((item) => item.chapterId === chapter.chapterId && (!sceneFilter || item.title.includes(sceneFilter))) }));
+  const directoryProps = { chapters: snapshot.chapters, scenes: snapshot.scenes, current: scene, currentWords: wordCount, onSelect: onSelectScene };
 
   return (
     <div className={`editor-workspace ${!rightOpen ? "right-closed" : ""}`}>
       {!focusMode && (
         <aside className="scene-sidebar">
-          <div className="pane-heading"><span>卷章与场景</span><Badge>{snapshot.scenes.length}</Badge></div>
-          <label className="scene-search"><Search size={14} /><input value={sceneFilter} onChange={(event) => setSceneFilter(event.target.value)} placeholder="查找场景" aria-label="查找场景" /></label>
-          <div className="scene-tree">
-            {chapters.map(({ chapter, scenes }) => (
-              <section key={chapter.chapterId}>
-                <button className="chapter-row" onClick={() => setCollapsed((value) => ({ ...value, [chapter.chapterId]: !value[chapter.chapterId] }))} aria-expanded={!collapsed[chapter.chapterId]}>{collapsed[chapter.chapterId] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}<strong>{chapter.title}</strong><span>{scenes.length}</span></button>
-                {!collapsed[chapter.chapterId] && scenes.map((item) => (
-                  <button key={item.sceneId} className={`scene-row ${item.sceneId === scene.sceneId ? "active" : ""}`} onClick={() => onSelectScene(item.sceneId)}>
-                    <span className={`scene-status-mark ${item.status}`} />
-                    <span><strong>{item.title}</strong><small>{item.status === "final" ? "已定稿" : item.status === "review" ? "待审阅" : item.status === "writing" ? "写作中" : item.status === "planned" ? "已有计划" : "草稿"} · {countWords(item.sceneId === scene.sceneId ? body : item.body)} 字</small></span>
-                    {item.sceneId === scene.sceneId && <ChevronRight size={13} />}
-                  </button>
-                ))}
-              </section>
-            ))}
-          </div>
+          {!directoryOpen && <SceneDirectory {...directoryProps} />}
           <div className="scene-sidebar-bottom">
             <div className="mini-plan"><span>当前场景卡</span><p>{scene.goal || "尚未写下场景目标"}</p>{scene.conflict && <small>阻碍 · {scene.conflict}</small>}</div>
             <button className="button ghost full" onClick={() => { setRightOpen(true); setAssistantTab("scene"); }}><AlignLeft size={14} />展开场景卡</button>
@@ -467,6 +452,7 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
       <main className="editor-stage">
         <div className="editor-toolbar">
           <div className="format-tools">
+            <button className="icon-button directory-opener" aria-label="打开写作目录" aria-haspopup="dialog" onClick={() => setDirectoryOpen(true)}><ListTree size={16} /><span>目录</span></button>
             <button className="icon-button" onClick={() => editor?.chain().focus().undo().run()} disabled={!editor?.can().undo()} aria-label="撤销"><Undo2 size={16} /></button>
             <button className="icon-button" onClick={() => editor?.chain().focus().redo().run()} disabled={!editor?.can().redo()} aria-label="重做"><Redo2 size={16} /></button>
             <i />
@@ -479,6 +465,7 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
           <div className="editor-meta"><span className={`save-indicator ${saveState}`}>{saveState === "saved" ? <Check size={13} /> : saveState === "saving" ? <LoaderCircle size={13} className="spin" /> : <Clock3 size={13} />}{saveState === "saved" ? "已保存" : saveState === "saving" ? "保存中" : saveState === "error" ? "本地草稿 · 待处理" : "待保存"}</span><button className="icon-button" aria-label="版本历史" title="版本历史" onClick={onOpenReview}><History size={16} /></button><button className="icon-button" onClick={() => setRightOpen((open) => !open)} aria-label={rightOpen ? "收起助手" : "展开助手"} title={rightOpen ? "收起助手" : "展开助手"}><PanelRightClose size={16} /></button></div>
         </div>
 
+        {directoryOpen && <SceneDirectory {...directoryProps} onClose={() => setDirectoryOpen(false)} />}
         <div className="paper-scroll">
           <article className="paper">
             <header className="scene-title-block">
