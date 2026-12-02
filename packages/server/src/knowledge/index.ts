@@ -31,6 +31,7 @@ export interface SqliteDatabase {
     run(...params: unknown[]): unknown;
     get(...params: unknown[]): unknown;
     all(...params: unknown[]): unknown[];
+    iterate(...params: unknown[]): Iterable<unknown>;
   };
 }
 
@@ -1283,7 +1284,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
 
   // ---------- 混合检索 ----------
 
-  queryContext(query: ContextQuery): ContextBundle {
+  queryContext(query: ContextQuery, relatedNames: readonly string[] = []): ContextBundle {
     const excluded: Array<{ reason: string; count: number }> = [];
     const pushExcluded = (reason: string, count: number) => {
       if (count > 0) excluded.push({ reason, count });
@@ -1407,17 +1408,28 @@ export class SqliteKnowledgeService implements KnowledgeService {
       }
     }
 
-    const ftsQuery = buildFtsQuery(query.query);
+    const ftsQuery = [buildFtsQuery(query.query), ...relatedNames.map(name => buildFtsQuery(name))]
+      .filter(Boolean).map(phrase => `(${phrase})`).join(" OR ");
     if (ftsQuery.length > 0) {
       const requestedLimit = query.limit ?? 40;
       const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(100, Math.trunc(requestedLimit))) : 40;
       // 事实自身引用的证据不受关键词 Top-K 影响；这里只限制额外的正文召回。
-      const hits = this.all<{ ref_id: string }>(
-        "SELECT ref_id FROM kw_fts WHERE kw_fts MATCH ? AND project_id = ? AND route_id = ? AND ref_type = 'evidence' ORDER BY ref_id LIMIT ?",
-        ftsQuery, query.projectId, query.routeId, limit,
-      );
-      for (const hit of hits) {
-        collectEvidence(hit.ref_id);
+      const blockKey = (item: Evidence) => JSON.stringify([item.sceneId, item.blockId ?? item.contentHash]);
+      const seenBlocks = new Set([...evidenceById.values()].map(blockKey));
+      let added = 0;
+      const hits = this.db.prepare(
+        `SELECT f.ref_id FROM kw_fts AS f JOIN kw_evidence AS e ON e.evidence_id = f.ref_id
+         WHERE kw_fts MATCH ? AND f.project_id = ? AND f.route_id = ? AND f.ref_type = 'evidence'
+         ORDER BY f.rank, (e.source_revision_id = ?) DESC, f.ref_id`,
+      ).iterate(ftsQuery, query.projectId, query.routeId, query.revisionId) as Iterable<{ ref_id: string }>;
+      for (const { ref_id } of hits) {
+        collectEvidence(ref_id);
+        const item = evidenceById.get(ref_id);
+        if (!item) continue;
+        const block = blockKey(item);
+        if (seenBlocks.has(block)) continue;
+        seenBlocks.add(block);
+        if (++added >= limit) break;
       }
     }
     const byBlock = new Map<string, Evidence>();

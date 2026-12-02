@@ -682,6 +682,7 @@ test("FTS 写入失败也回滚当前场全部新证据，不留下只有证据�
       return {
         get: (...params) => statement.get(...params),
         all: (...params) => statement.all(...params),
+        iterate: (...params) => statement.iterate(...params),
         run: (...params) => {
           if (failFts && sql.includes("INSERT INTO kw_fts") && params.includes(tokenizeForFts("故障段"))) throw new Error("FTS write fault");
           return statement.run(...params);
@@ -787,6 +788,17 @@ test("关键词证据召回遵守数量上限且不混入其他场景", () => {
   assert.ok(limited.evidence.every(item => item.quote.includes("共同线索")));
   const clamped = kb.queryContext(baseQuery({ query: "共同线索", limit: 999, storyOrder: 1 }));
   assert.equal(clamped.evidence.length, 4, "上限只限制额外召回，不应复制或制造证据");
+});
+
+test("限额一段时跳过更匹配的旧稿和未来原文，场景别名可召回长篇前文", () => {
+  const kb = newService();
+  const current = sceneOf({ sceneId: "early", body: "多年以前，墨客把它交给了守门人。", narrationOrder: 1, storyTime: "1" });
+  kb.indexScene({ ...current, body: "墨客" }, OTHER_REVISION);
+  kb.indexScene({ ...current, sceneId: "future", body: "墨客", narrationOrder: 900, storyTime: "900" }, REVISION);
+  kb.indexScene(current, REVISION);
+  const bundle = kb.queryContext(baseQuery({ query: "继续写下一段", limit: 1, storyOrder: 800, narrationOrder: 800 }), ["墨客"]);
+  assert.deepEqual(bundle.evidence.map(item => item.quote), [current.body]);
+  assert.equal(bundle.evidence[0]?.sourceRevisionId, REVISION);
 });
 
 test("新修订复用未变场景证据，正文或时空坐标变化时拒绝复用", () => {

@@ -35,7 +35,7 @@ export interface KnowledgeService {
   listEntities(projectId: string): Entity[];
   listFacts(projectId: string): FactAssertion[];
   listEvents(projectId: string): WorldEvent[];
-  queryContext(query: ContextQuery): ContextBundle;
+  queryContext(query: ContextQuery, relatedNames?: readonly string[]): ContextBundle;
   checkConsistency(scene: Scene, candidateText: string): ConsistencyIssue[];
   indexScene(scene: Scene, revisionId: string): void;
   /** 由宿主声明某修订的完整场景清单，只有全部索引成功该修订才算可检索。 */
