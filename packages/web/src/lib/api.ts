@@ -26,6 +26,7 @@ import type {
   Entity,
   Revision,
   SceneAnnotation,
+  AnnotationPatch,
   CharacterArcProfile,
   AuthoringEvent,
   ElementDesignCard,
@@ -134,7 +135,7 @@ export const api = {
   listAnnotations: (projectId: string, sceneId?: string) => request<{ annotations: SceneAnnotation[] }>(`/api/annotations?projectId=${encodeURIComponent(projectId)}${sceneId ? `&sceneId=${encodeURIComponent(sceneId)}` : ""}`),
   createAnnotation: (input: { projectId: string; sceneId: string; kind: SceneAnnotation["kind"]; body: string; range?: SceneAnnotation["range"] }) =>
     request<{ annotation: SceneAnnotation }>("/api/annotations", { method: "POST", body: JSON.stringify(input) }),
-  updateAnnotation: (annotationId: string, patch: { body?: string; status?: SceneAnnotation["status"] }) =>
+  updateAnnotation: (annotationId: string, patch: AnnotationPatch) =>
     request<{ annotation: SceneAnnotation }>(`/api/annotations/${annotationId}`, { method: "PATCH", body: JSON.stringify(patch) }),
   characterArc: (entityId: string) => request<{ arcs: CharacterArcProfile[] }>(`/api/character-arcs?entityId=${encodeURIComponent(entityId)}`),
   saveCharacterArc: (entityId: string, input: Pick<CharacterArcProfile, "motivation" | "goal" | "conflict" | "epiphany" | "notes">) =>

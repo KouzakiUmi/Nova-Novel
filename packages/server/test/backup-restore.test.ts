@@ -90,3 +90,51 @@ test("JSON backup restores a new project with remapped manuscript and knowledge 
     assert.notEqual(second.project.projectId, restored.project.projectId);
   } finally { db.close(); }
 });
+
+test("备份恢复重映射埋笔回收两处场景，缺失及错路线引用恢复待回收", () => {
+  const db = new Database(":memory:");
+  try {
+    const store = new DomainStore(db);
+    new SqliteKnowledgeService(db);
+    const backup = backupFixture();
+    const first = backup.scenes[0]!;
+    const otherRoute = { ...backup.routes[0]!, routeId: "route_other", name: "支线" };
+    backup.routes.push(otherRoute);
+    backup.scenes.push({ ...first, sceneId: "scene_payoff", title: "回收场" },
+      { ...first, sceneId: "scene_elsewhere", title: "支线场", routeId: otherRoute.routeId });
+    const original = backup.annotations[0]!;
+    const seed = { ...original, kind: "foreshadow" as const, status: "resolved" as const, resolvedAt: original.updatedAt };
+    backup.annotations = [
+      { ...seed, body: "已回收", payoffSceneId: "scene_payoff" },
+      { ...seed, body: "回收场遗漏", payoffSceneId: "missing" },
+      { ...seed, body: "回收路线错误", payoffSceneId: "scene_elsewhere" },
+      { ...seed, body: "来源场遗漏", sceneId: "removed", payoffSceneId: "scene_payoff" },
+      { ...seed, body: "未回收", status: "open", payoffSceneId: "scene_payoff" },
+      { ...original, body: "普通批注" },
+    ];
+    const restored = store.restoreBackup(backup);
+    const notes = new Map(store.listAnnotations(restored.project.projectId).map(item => [item.body, item]));
+    const scenes = store.listScenes(restored.project.projectId);
+    const planted = notes.get("已回收")!;
+    const payoff = scenes.find(scene => scene.title === "回收场")!;
+    const foreignRoute = scenes.find(scene => scene.title === "支线场")!;
+    assert.equal(planted.sceneId, scenes[0]!.sceneId);
+    assert.notEqual(planted.sceneId, first.sceneId);
+    assert.equal(planted.payoffSceneId, payoff.sceneId);
+    assert.notEqual(planted.payoffSceneId, "scene_payoff");
+    assert.deepEqual(planted.range, original.range);
+    assert.equal(planted.resolvedAt, original.updatedAt);
+    assert.throws(() => store.updateAnnotation(planted.annotationId, { status: "resolved", payoffSceneId: foreignRoute.sceneId }), /同一条故事路线/);
+    assert.equal(store.getAnnotation(planted.annotationId).payoffSceneId, payoff.sceneId);
+    for (const title of ["回收场遗漏", "回收路线错误", "未回收"]) {
+      const note = notes.get(title)!;
+      assert.equal(note.status, "open");
+      assert.equal(note.payoffSceneId, undefined);
+      assert.equal(note.resolvedAt, undefined);
+    }
+    assert.equal(notes.get("普通批注")?.kind, "question");
+    assert.equal(notes.has("来源场遗漏"), false);
+    assert.ok(restored.warnings.some(w => w.startsWith("2 条伏笔")));
+    assert.ok(restored.warnings.some(w => w.startsWith("1 条批注")));
+  } finally { db.close(); }
+});

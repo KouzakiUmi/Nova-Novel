@@ -43,7 +43,7 @@ import { api } from "../lib/api";
 import { WritingModelPicker } from "./WritingModelPicker";
 import { SceneDirectory } from "./SceneDirectory";
 import { SceneBrief } from "./SceneBrief";
-import { selectPassage, type Passage } from "../lib/passage";
+import { restoreWritingLocation, selectPassage, type Passage, type WritingLocation } from "../lib/passage";
 import { readAppearance } from "../lib/appearance";
 
 interface GenerationHandle {
@@ -57,6 +57,10 @@ interface EditorViewProps {
   localDraft?: string;
   focusMode: boolean;
   onSelectScene: (sceneId: string, passage?: Passage) => void;
+  onReadPassage: (sceneId: string, passage: Passage, origin: WritingLocation) => void;
+  onReturnToWriting?: () => void;
+  restoreLocation?: WritingLocation;
+  onLocationRestored: (exact: boolean) => void;
   passage?: Passage;
   onPassageOpened: (found: boolean) => void;
   onDirty: (scene: Scene) => void;
@@ -139,7 +143,7 @@ type SceneWritingIntent = keyof typeof SCENE_INTENTS;
 
 const SCENE_REVIEW_INTENT = "复盘当前场景，不改正文：开头人物追求什么或面对什么问题；结尾正文实际发生了什么结果或状态变化；若继续写下一场，人物可以作出什么决定。只依据正文明确支持的内容，不为迎合结构公式强造灾难、反转或变化。把正文未交代的因果与变化标为 unknown，把可选的表达建议标为 aesthetic，并在 summary 里用普通语言概括“结果与可能的下一步”。";
 
-export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectScene, passage, onPassageOpened, onDirty, onSave, onGenerate, onProgress, onCancel, onOpenElement, onOpenReview, onOpenSettings, onChanged, onRegisterFlush, agentSettings, onSelectTaskModel }: EditorViewProps) {
+export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectScene, onReadPassage, onReturnToWriting, restoreLocation, onLocationRestored, passage, onPassageOpened, onDirty, onSave, onGenerate, onProgress, onCancel, onOpenElement, onOpenReview, onOpenSettings, onChanged, onRegisterFlush, agentSettings, onSelectTaskModel }: EditorViewProps) {
   const [body, setBody] = useState(localDraft ?? scene.body);
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">(localDraft === undefined ? "saved" : "error");
   const [assistantTab, setAssistantTab] = useState<"assistant" | "context" | "scene" | "annotations" | "revision">("assistant");
@@ -161,6 +165,7 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
   const [nextSceneCards, setNextSceneCards] = useState<SceneProposalCard[]>([]);
   const [nextSceneArtifactId, setNextSceneArtifactId] = useState("");
   const sceneIdRef = useRef(scene.sceneId);
+  const paperRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef(localDraft ?? scene.body);
   const sceneRef = useRef(scene);
   if (sceneRef.current.sceneId === scene.sceneId) sceneRef.current = scene;
@@ -195,6 +200,18 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
   useEffect(() => {
     if (editor && passage) onPassageOpened(selectPassage(editor, scene.sceneId, passage));
   }, [editor, passage, scene.sceneId, onPassageOpened]);
+
+  useEffect(() => {
+    if (editor && paperRef.current && restoreLocation?.sceneId === scene.sceneId && restoreLocation.projectId === scene.projectId) {
+      onLocationRestored(restoreWritingLocation(editor, paperRef.current, restoreLocation));
+    }
+  }, [editor, restoreLocation, scene.sceneId, scene.projectId, onLocationRestored]);
+
+  function readPassage(sceneId: string, passage: Passage) {
+    if (!editor || !paperRef.current) return;
+    const { anchor, head } = editor.state.selection;
+    onReadPassage(sceneId, passage, { projectId: scene.projectId, sceneId: scene.sceneId, body: plainText(editor), anchor, head, scrollTop: paperRef.current.scrollTop });
+  }
 
   const editorState = useEditorState({
     editor,
@@ -474,7 +491,8 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
         </div>
 
         {directoryOpen && <SceneDirectory {...directoryProps} onClose={() => setDirectoryOpen(false)} />}
-        <div className="paper-scroll">
+        {onReturnToWriting && <div className="reading-return"><button className="button secondary small" onClick={onReturnToWriting}><Undo2 size={14} />返回写作处</button></div>}
+        <div className="paper-scroll" ref={paperRef}>
           <article className="paper">
             <header className="scene-title-block">
               <p>{snapshot.chapters.find((chapter) => chapter.chapterId === scene.chapterId)?.title ?? "未分章"}<span>·</span>场景 {scene.narrationOrder}</p>
@@ -684,9 +702,9 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
               {!promptOpen && <button className="assistant-input" onClick={() => setPromptOpen(true)}><span>{prompt.trim() || "说说这场戏还需要什么…"}</span><Send size={15} /></button>}
             </div>
           )}
-          {assistantTab === "context" && <SceneBrief key={scene.baseRevisionId} snapshot={snapshot} scene={scene} onOpenScene={onSelectScene} />}
+          {assistantTab === "context" && <SceneBrief key={scene.baseRevisionId} snapshot={snapshot} scene={scene} onOpenScene={readPassage} />}
           {assistantTab === "scene" && <ScenePanel key={scene.sceneId} scene={scene} onSave={(changes) => onSave({ ...changes, body: bodyRef.current })} />}
-          {assistantTab === "annotations" && <AnnotationPanel key={scene.sceneId} snapshot={snapshot} scene={scene} body={body} {...(annotationDraft ? { draftRange: annotationDraft } : {})} onClearDraft={() => setAnnotationDraft(null)} onChanged={onChanged} />}
+          {assistantTab === "annotations" && <AnnotationPanel key={scene.sceneId} snapshot={snapshot} scene={scene} body={body} {...(annotationDraft ? { draftRange: annotationDraft } : {})} onBeforeWrite={flushPendingChanges} onClearDraft={() => setAnnotationDraft(null)} onChanged={onChanged} />}
           {assistantTab === "revision" && <RevisionPanel key={scene.sceneId} snapshot={snapshot} scene={scene} body={body} hasSelection={Boolean(editorState?.hasSelection)} onSceneSave={(changes) => onSave({ ...changes, body: bodyRef.current })} onGenerate={generate} onPolish={polishSelection} onOpenAnnotations={() => setAssistantTab("annotations")} onTaskNote={setTaskNote} />}
         </aside>
       )}

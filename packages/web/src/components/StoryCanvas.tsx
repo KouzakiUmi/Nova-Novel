@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, MiniMap, ReactFlow, applyNodeChanges, type Node, type NodeChange } from "@xyflow/react";
 import type { PlotIdeateMode, PlotIdeateResult, Scene, SceneProposalCard, WorkspaceSnapshot } from "@nova-novel/shared";
-import { ArrowRight, Check, Circle, Clock3, GitBranch, LayoutList, LoaderCircle, Network, Plus, Route, Scan, Sparkles, Wand2 } from "lucide-react";
+import { ArrowRight, Bookmark, Check, Circle, Clock3, GitBranch, LayoutList, LoaderCircle, Network, Plus, Route, Scan, Sparkles, Wand2 } from "lucide-react";
 import { api } from "../lib/api";
 import { Badge } from "./UI";
+import { ForeshadowBoard } from "./ForeshadowBoard";
+import { indexDirectory } from "../lib/scene-directory";
 
 interface StoryCanvasProps {
   snapshot: WorkspaceSnapshot;
@@ -24,7 +26,7 @@ export function StoryCanvas({
   onChanged,
   onBeforeWrite,
 }: StoryCanvasProps) {
-  const [mode, setMode] = useState<"graph" | "outline" | "timeline">("graph");
+  const [mode, setMode] = useState<"graph" | "outline" | "timeline" | "foreshadow">("graph");
   const [activeSceneId, setActiveSceneId] = useState(selectedSceneId);
   const [layoutNote, setLayoutNote] = useState(false);
   const [newChapterTitle, setNewChapterTitle] = useState("");
@@ -67,11 +69,13 @@ export function StoryCanvas({
   }, [selectedSceneId]);
 
   const graph = snapshot.storyGraph;
+  const sceneIndex = useMemo(() => new Map(snapshot.scenes.map(s => [s.sceneId, s])), [snapshot.scenes]);
+  const directory = useMemo(() => indexDirectory(snapshot.chapters, snapshot.scenes), [snapshot.chapters, snapshot.scenes]);
 
   const initialNodes = useMemo<StoryNode[]>(
     () =>
       graph.nodes.map((node) => {
-        const scene = snapshot.scenes.find((item) => item.sceneId === node.sceneId);
+        const scene = node.sceneId ? sceneIndex.get(node.sceneId) : undefined;
         return {
           id: node.id,
           position: node.position,
@@ -85,7 +89,7 @@ export function StoryCanvas({
           className: `story-flow-node ${node.sceneId === activeSceneId ? "selected" : ""}`,
         };
       }),
-    [graph.nodes, snapshot.scenes, activeSceneId],
+    [graph.nodes, sceneIndex, activeSceneId],
   );
   const [nodes, setNodes] = useState<StoryNode[]>(initialNodes);
 
@@ -252,10 +256,10 @@ export function StoryCanvas({
           <p>看清故事如何发生，也保留尚未选择的岔路。</p>
         </div>
         <div className="toolbar-actions">
-          <button className="button primary small" onClick={() => setIdeateOpen((o) => !o)}>
+          {mode !== "foreshadow" && <button className="button primary small" onClick={() => setIdeateOpen((o) => !o)}>
             <Wand2 size={14} />
             {ideateOpen ? "收起情节推演" : "AI 局部情节推演"}
-          </button>
+          </button>}
           <button className="button secondary" onClick={onOpenGuide}>
             <Sparkles size={14} />
             交互式大纲
@@ -273,15 +277,16 @@ export function StoryCanvas({
               <Clock3 size={14} />
               时间轴
             </button>
+            <button aria-pressed={mode === "foreshadow"} className={mode === "foreshadow" ? "active" : ""} onClick={() => setMode("foreshadow")}><Bookmark size={14} />伏笔</button>
           </div>
-          <button className="button ghost small outline-toggle" onClick={() => setOutlineOpen(open => !open)}>
+          {mode !== "foreshadow" && <><button className="button ghost small outline-toggle" onClick={() => setOutlineOpen(open => !open)}>
             <LayoutList size={14} />
             {outlineOpen ? "收起故事结构" : "故事结构"}
           </button>
           <button className="button ghost small" onClick={() => setInspectorOpen((open) => !open)}>
             <Scan size={14} />
             {inspectorOpen ? "收起检查器" : "场景检查器"}
-          </button>
+          </button></>}
           <span className="branch-chip">
             <GitBranch size={15} />
             {snapshot.branches.find((branch) => branch.branchId === snapshot.activeProject.activeBranchId)?.name ?? "主稿"}
@@ -297,7 +302,7 @@ export function StoryCanvas({
         </p>
       )}
 
-      {ideateOpen && (
+      {ideateOpen && mode !== "foreshadow" && (
         <section className="note-composer" style={{ margin: "0 0 14px 0" }} aria-label="AI局部情节推演工作台">
           <div className="note-composer-heading">
             <Wand2 size={18} />
@@ -501,7 +506,7 @@ export function StoryCanvas({
         </section>
       )}
 
-      <div className={`canvas-workspace ${inspectorOpen ? "" : "inspector-closed"}`}>
+      {mode === "foreshadow" ? <ForeshadowBoard snapshot={snapshot} onSelectScene={onSelectScene} onBeforeWrite={onBeforeWrite} onChanged={onChanged} /> : <div className={`canvas-workspace ${inspectorOpen ? "" : "inspector-closed"}`}>
         <aside className={`canvas-outline ${outlineOpen ? "outline-open" : ""}`}>
           <div className="pane-heading">
             <span>故事结构</span>
@@ -527,7 +532,7 @@ export function StoryCanvas({
               新建章节
             </button>
           </div>
-          {snapshot.chapters.map((chapter) => (
+          {directory.map(({ chapter, scenes }) => (
             <section key={chapter.chapterId}>
               <div className="outline-chapter-row">
                 {editingChapterId === chapter.chapterId ? (
@@ -564,9 +569,7 @@ export function StoryCanvas({
                   </>
                 )}
               </div>
-              {snapshot.scenes
-                .filter((scene) => scene.chapterId === chapter.chapterId)
-                .map((scene) => (
+              {scenes.map((scene) => (
                   <button
                     key={scene.sceneId}
                     className={scene.sceneId === activeSceneId ? "active" : ""}
@@ -740,7 +743,7 @@ export function StoryCanvas({
             <p>选择一张场景卡查看详情。</p>
           )}
         </aside>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -760,7 +763,11 @@ function SceneStructureEditor({
   const [pov, setPov] = useState(scene.pov ?? "");
   const [storyTime, setStoryTime] = useState(scene.storyTime ?? "");
   const [chapterId, setChapterId] = useState(scene.chapterId);
-  const [order, setOrder] = useState(scene.narrationOrder);
+  const siblings = useMemo(() => snapshot.scenes.filter(item => item.chapterId === scene.chapterId).sort((a, b) => a.narrationOrder - b.narrationOrder), [snapshot.scenes, scene.chapterId]);
+  const position = siblings.findIndex(item => item.sceneId === scene.sceneId) + 1;
+  const [requestedOrder, setOrder] = useState<number | null>(null);
+  const maxPosition = snapshot.scenes.filter(item => item.chapterId === chapterId && item.sceneId !== scene.sceneId).length + 1;
+  const order = requestedOrder ?? (chapterId === scene.chapterId ? Math.max(1, position) : maxPosition);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState("");
@@ -848,7 +855,7 @@ function SceneStructureEditor({
             aria-label="场景所属章节"
             value={chapterId}
             disabled={busy}
-            onChange={(event) => setChapterId(event.target.value)}
+            onChange={(event) => { setChapterId(event.target.value); setOrder(null); }}
           >
             {snapshot.chapters.map((chapter) => (
               <option key={chapter.chapterId} value={chapter.chapterId}>
@@ -858,18 +865,19 @@ function SceneStructureEditor({
           </select>
         </label>
         <label>
-          叙述顺序
+          章内位置
           <input
-            aria-label="场景叙述顺序"
+            aria-label="场景章内位置"
             type="number"
             min={1}
+            max={maxPosition}
             value={order}
             disabled={busy}
-            onChange={(event) => setOrder(Math.max(1, Number(event.target.value)))}
+            onChange={(event) => setOrder(Math.max(1, Math.min(maxPosition, Math.trunc(Number(event.target.value)) || 1)))}
           />
         </label>
       </div>
-      <button className="button secondary small" disabled={busy || order < 1} onClick={() => void move()}>
+      <button className="button secondary small" disabled={busy || order < 1 || order > maxPosition} onClick={() => void move()}>
         保存结构
       </button>
     </section>

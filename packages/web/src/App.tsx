@@ -11,24 +11,24 @@ import type {
   WorkspaceSnapshot,
 } from "@nova-novel/shared";
 import { api, ApiError } from "./lib/api";
-import type { Passage } from "./lib/passage";
+import type { Passage, WritingLocation } from "./lib/passage";
 import { applyAppearance, readAppearance } from "./lib/appearance";
 import { AppShell, type SaveStatus, type ViewId } from "./components/AppShell";
 import { EditorView } from "./components/EditorView";
 import { StartView } from "./components/StartView";
-import { StoryCanvas } from "./components/StoryCanvas";
-import { ElementsView } from "./components/ElementsView";
-import { WorkflowView } from "./components/WorkflowView";
 import { RevisionsView } from "./components/RevisionsView";
 import { ContextView } from "./components/ContextView";
 import { NotesView } from "./components/NotesView";
-import { SettingsView } from "./components/SettingsView";
 import { Toast } from "./components/UI";
 import type { NewProjectInput } from "./components/NewProjectDialog";
 import { GuidedOutlineDialog } from "./components/GuidedOutlineDialog";
 import { GuidedWorkflowDialog } from "./components/GuidedWorkflowDialog";
 import { ProjectManagerDialog } from "./components/ProjectManagerDialog";
 import { ImportDialog } from "./components/ImportDialog";
+const ElementsView = lazy(() => import("./components/ElementsView").then(module => ({ default: module.ElementsView })));
+const WorkflowView = lazy(() => import("./components/WorkflowView").then(module => ({ default: module.WorkflowView })));
+const StoryCanvas = lazy(() => import("./components/StoryCanvas").then(module => ({ default: module.StoryCanvas })));
+const SettingsView = lazy(() => import("./components/SettingsView").then(module => ({ default: module.SettingsView })));
 const NotionCopilotView = lazy(() => import("./components/NotionCopilotView"));
 
 export interface GenerationHandle {
@@ -42,6 +42,10 @@ export function App() {
   const [view, setView] = useState<ViewId>("start");
   const [selectedSceneId, setSelectedSceneId] = useState<string>("");
   const [passageTarget, setPassageTarget] = useState<{ sceneId: string; projectId: string; passage: Passage } | null>(null);
+  const [reading, setReading] = useState<{ origin: WritingLocation; returning: boolean } | null>(null);
+  useEffect(() => {
+    if (view !== "write" || reading && snapshot?.activeProject.projectId !== reading.origin.projectId) setReading(null);
+  }, [view, snapshot?.activeProject.projectId, reading]);
   const [selectedElementId, setSelectedElementId] = useState<string>("");
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
@@ -239,8 +243,7 @@ export function App() {
       const current = snapshotRef.current;
       if (activation === projectSeq.current && current?.activeProject.projectId === scene.projectId && projectIdRef.current === scene.projectId) {
         const branchId = current.activeProject.activeBranchId;
-        const previousRevisionId = result.revision.parentRevisionIds[0];
-        const evidenceById = new Map(current.evidence.filter(item => item.sceneId !== result.scene.sceneId || item.sourceRevisionId !== previousRevisionId).map(item => [item.evidenceId, item]));
+        const evidenceById = new Map(current.evidence.filter(item => item.sceneId !== result.scene.sceneId || item.sourceKind !== "manuscript").map(item => [item.evidenceId, item]));
         for (const item of result.evidence) evidenceById.set(item.evidenceId, item);
         commitSnapshot({
           ...current,
@@ -360,17 +363,32 @@ export function App() {
     setView("write");
   };
 
-  const openScene = (sceneId: string, passage?: Passage) => {
+  const navigateToScene = (sceneId: string, passage?: Passage) => {
     setPassageTarget(passage ? { projectId: snapshot.activeProject.projectId, sceneId, passage } : null);
     setSelectedSceneId(sceneId);
     setView("write");
+  };
+  const openScene = (sceneId: string, passage?: Passage) => {
+    setReading(null);
+    navigateToScene(sceneId, passage);
+  };
+  const returnToWriting = () => {
+    if (!reading) return;
+    const { origin } = reading;
+    if (origin.projectId !== snapshot.activeProject.projectId || !snapshot.scenes.some(s => s.sceneId === origin.sceneId)) {
+      setReading(null);
+      notify("当前稿中找不到出发场景。", "error");
+      return;
+    }
+    setReading({ origin, returning: true });
+    navigateToScene(origin.sceneId);
   };
 
   return (
     <AppShell
       snapshot={snapshot}
       view={view}
-      onViewChange={setView}
+      onViewChange={next => { setReading(null); setView(next); }}
       focusMode={focusMode}
       onFocusMode={() => setFocusMode((value) => !value)}
       onOpenStart={() => setView("start")}
@@ -446,6 +464,16 @@ export function App() {
           {...(draftsRef.current.get(draftKey(selectedScene)) ? { localDraft: draftsRef.current.get(draftKey(selectedScene))!.scene.body } : {})}
           focusMode={focusMode}
           onSelectScene={openScene}
+          onReadPassage={(sceneId, passage, origin) => {
+            setReading(previous => previous?.origin.projectId === origin.projectId && !previous.returning ? previous : { origin, returning: false });
+            navigateToScene(sceneId, passage);
+          }}
+          {...(reading?.origin.projectId === selectedScene.projectId && !reading.returning ? { onReturnToWriting: returnToWriting } : {})}
+          {...(reading?.returning && reading.origin.projectId === selectedScene.projectId && reading.origin.sceneId === selectedScene.sceneId ? { restoreLocation: reading.origin } : {})}
+          onLocationRestored={exact => {
+            setReading(null);
+            if (!exact) notify("已回到出发场景。正文已有变化，请重新定位写作处。");
+          }}
           {...(passageTarget?.projectId === selectedScene.projectId && passageTarget.sceneId === selectedScene.sceneId ? { passage: passageTarget.passage } : {})}
           onPassageOpened={found => {
             setPassageTarget(null);
@@ -475,6 +503,7 @@ export function App() {
           onSelectTaskModel={selectTaskModel}
         />
       )}
+      <Suspense fallback={<p className="quiet-empty" role="status">正在打开工作区…</p>}>
       {view === "story" && (
         <StoryCanvas
           key={snapshot.activeProject.projectId}
@@ -547,6 +576,7 @@ export function App() {
         />
       )}
       {view === "settings" && <SettingsView onChanged={() => { void refresh(); void refreshAgentSettings().catch(() => undefined); }} onToast={notify} />}
+      </Suspense>
       {view === "notion" && <Suspense fallback={<p role="status">正在打开 Notion 笔记助手…</p>}><NotionCopilotView /></Suspense>}
       {projectManagerOpen && <ProjectManagerDialog snapshot={snapshot} onClose={() => setProjectManagerOpen(false)} onActivate={activateProject} onBeforeWrite={flushPending} />}
       {importOpen && (

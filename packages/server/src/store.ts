@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import {
   countWords, type AgentTask, type AuthoringSelection, type Branch, type CardRef, type ChangeSet,
-  type AuthorNote, type Chapter, type StructureChange, type SceneAnnotation, type CharacterArcProfile, type AuthoringEvent,
+  type AuthorNote, type Chapter, type StructureChange, type SceneAnnotation, type AnnotationPatch, type CharacterArcProfile, type AuthoringEvent,
   type ContextBundle, type Evidence, type FactAssertion, type GenerationReceipt, type GenerationRequest, type IdeaCard,
   type IdeaCardFields, type Project, type ProposalBatch, type Revision, type Scene, type SelectionAction,
   type StoryRoute,
@@ -279,22 +279,38 @@ export class DomainStore {
     return annotation;
   }
   createAnnotation(input: { projectId: string; sceneId: string; kind: SceneAnnotation["kind"]; body: string; range?: SceneAnnotation["range"] }): SceneAnnotation {
-    this.getScene(input.sceneId);
-    if (!["comment", "question", "todo"].includes(input.kind)) throw new DomainError(400, "INVALID_INPUT", "批注类型无效");
+    const scene = this.getScene(input.sceneId);
+    if (scene.projectId !== input.projectId) throw new DomainError(400, "SCOPE_MISMATCH", "批注来源场景不属于此作品");
+    if (!["comment", "question", "todo", "foreshadow"].includes(input.kind)) throw new DomainError(400, "INVALID_INPUT", "批注类型无效");
     if (input.range) {
       const { from, to, baseText, textHash } = input.range;
-      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || baseText.length !== to - from || sha256(baseText) !== textHash) throw new DomainError(400, "INVALID_INPUT", "批注选区锚点无效");
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || typeof baseText !== "string" || baseText.length !== to - from || sha256(baseText) !== textHash) throw new DomainError(400, "INVALID_INPUT", "批注选区锚点无效");
     }
     const annotation: SceneAnnotation = { annotationId: newId("annotation"), projectId: input.projectId, sceneId: input.sceneId, kind: input.kind, body: requiredString(input.body, "批注内容", 20_000), status: "open", ...(input.range ? { range: input.range } : {}), createdAt: now(), updatedAt: now() };
     this.db.prepare("INSERT INTO annotations(annotation_id,project_id,scene_id,status,json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").run(annotation.annotationId, annotation.projectId, annotation.sceneId, annotation.status, JSON.stringify(annotation), annotation.createdAt, annotation.updatedAt);
     this.emit("annotation.created", annotation);
     return annotation;
   }
-  updateAnnotation(annotationId: string, patch: { body?: string; status?: SceneAnnotation["status"] }): SceneAnnotation {
+  updateAnnotation(annotationId: string, patch: AnnotationPatch): SceneAnnotation {
     const current = this.getAnnotation(annotationId);
-    const next: SceneAnnotation = { ...current, ...(patch.body !== undefined ? { body: requiredString(patch.body, "批注内容", 20_000) } : {}), ...(patch.status !== undefined ? { status: patch.status } : {}), updatedAt: now(), ...(patch.status === "resolved" ? { resolvedAt: now() } : patch.status === "open" ? {} : { resolvedAt: current.resolvedAt }) };
     if (patch.status !== undefined && !["open", "resolved"].includes(patch.status)) throw new DomainError(400, "INVALID_INPUT", "批注状态无效");
-    if (patch.status === "open") delete next.resolvedAt;
+    if (patch.payoffSceneId !== undefined && (current.kind !== "foreshadow" || patch.status !== "resolved")) throw new DomainError(400, "INVALID_INPUT", "请在回收伏笔时指定回收场景");
+    const next: SceneAnnotation = { ...current, status: patch.status ?? current.status, updatedAt: now() };
+    if (patch.body !== undefined) next.body = requiredString(patch.body, "批注内容", 20_000);
+    if (patch.status === "resolved") {
+      if (current.kind === "foreshadow") {
+        const payoffId = requiredString(patch.payoffSceneId, "回收场景", 200);
+        const scenes = this.listScenes(current.projectId);
+        const source = scenes.find(item => item.sceneId === current.sceneId);
+        const payoff = scenes.find(item => item.sceneId === payoffId);
+        if (!source || !payoff || source.routeId !== payoff.routeId) throw new DomainError(400, "SCOPE_MISMATCH", "埋笔场与回收场须在当前稿的同一条故事路线上");
+        next.payoffSceneId = payoff.sceneId;
+      }
+      if (current.status !== "resolved" || !current.resolvedAt || next.payoffSceneId !== current.payoffSceneId) next.resolvedAt = next.updatedAt;
+    } else if (patch.status === "open") {
+      delete next.payoffSceneId;
+      delete next.resolvedAt;
+    }
     this.db.prepare("UPDATE annotations SET status=?,json=?,updated_at=? WHERE annotation_id=?").run(next.status, JSON.stringify(next), next.updatedAt, annotationId);
     this.emit("annotation.updated", next);
     return next;
@@ -637,13 +653,28 @@ export class DomainStore {
         this.db.prepare("INSERT INTO notes(note_id,project_id,status,scene_id,element_id,json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)").run(next.noteId, project.projectId, next.status, next.sceneId ?? null, next.elementId ?? null, JSON.stringify(next), next.createdAt, next.updatedAt);
       }
       let skippedAnnotations = 0;
+      let reopenedForeshadows = 0;
+      const annotationRoutes = new Map(backup.scenes.map(scene => [scene.sceneId, scene.routeId]));
       for (const annotation of backup.annotations) {
         const sceneId = sceneIds.get(annotation.sceneId);
         if (!sceneId) { skippedAnnotations++; continue; }
-        const next = { ...annotation, annotationId: newId("annotation"), projectId: project.projectId, sceneId };
+        const { payoffSceneId, ...fields } = annotation;
+        const next: SceneAnnotation = { ...fields, annotationId: newId("annotation"), projectId: project.projectId, sceneId };
+        if (annotation.kind === "foreshadow" && annotation.status === "resolved") {
+          const mappedPayoff = payoffSceneId && sceneIds.get(payoffSceneId);
+          const route = annotationRoutes.get(annotation.sceneId);
+          if (payoffSceneId && mappedPayoff && route && routeIds.has(route) && annotationRoutes.get(payoffSceneId) === route) {
+            next.payoffSceneId = mappedPayoff;
+          } else {
+            next.status = "open";
+            delete next.resolvedAt;
+            reopenedForeshadows++;
+          }
+        } else if (next.status === "open") delete next.resolvedAt;
         this.db.prepare("INSERT INTO annotations(annotation_id,project_id,scene_id,status,json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)").run(next.annotationId, project.projectId, sceneId, next.status, JSON.stringify(next), next.createdAt, next.updatedAt);
       }
       if (skippedAnnotations) warnings.push(`${skippedAnnotations} 条批注因来源场景缺失而未恢复`);
+      if (reopenedForeshadows) warnings.push(`${reopenedForeshadows} 条伏笔的回收场景缺失或路线不同，已恢复为待回收`);
       for (const arc of backup.characterArcs) {
         const entityId = entityIds.get(arc.entityId);
         if (!entityId) continue;

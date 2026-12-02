@@ -247,7 +247,7 @@ kbd { font-family: inherit; font-size: calc(13px * var(--ui-scale)); color: var(
 .idea-empty p { font-size: calc(13px * var(--ui-scale)); }
 
 /* Editor */
-.editor-workspace { height: 100%; display: grid; grid-template-columns: 202px minmax(390px, 1fr) 292px; background: #e9e7df; }
+.editor-workspace { height: 100%; display: grid; grid-template-columns: 202px minmax(390px, 1fr) 292px; grid-template-rows: minmax(0, 1fr); background: #e9e7df; }
 .editor-workspace.right-closed { grid-template-columns: 202px minmax(390px, 1fr); }
 .is-focus .editor-workspace, .is-focus .editor-workspace.right-closed { grid-template-columns: minmax(400px, 1fr); }
 .scene-sidebar { min-width: 0; display: flex; flex-direction: column; background: #f4f3ed; border-right: 1px solid var(--line-strong); }

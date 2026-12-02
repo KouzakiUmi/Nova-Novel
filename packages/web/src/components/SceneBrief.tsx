@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ContextBundle, Scene, WorkspaceSnapshot } from "@nova-novel/shared";
 import { api } from "../lib/api";
 import type { Passage } from "../lib/passage";
@@ -27,8 +27,8 @@ export function SceneBrief({ snapshot, scene, onOpenScene }: Props) {
     return () => { active = false; };
   }, [projectId, routeId, sceneId, revisionId, branchId, attempt]);
 
-  const names = new Map(snapshot.elements.map(item => [item.entityId, item.name]));
-  const titles = new Map(snapshot.scenes.map(item => [item.sceneId, item.title]));
+  const names = useMemo(() => new Map(snapshot.elements.map(item => [item.entityId, item.name])), [snapshot.elements]);
+  const titles = useMemo(() => new Map(snapshot.scenes.map(item => [item.sceneId, item.title])), [snapshot.scenes]);
   const indexIssue = bundle?.excluded.find(item => item.reason.startsWith("keyword_index_"));
   const omittedFacts = bundle?.excluded.find(item => item.reason === "scene_fact_selection")?.count;
   const omittedPlans = bundle?.excluded.find(item => item.reason === "scene_plan_selection")?.count;

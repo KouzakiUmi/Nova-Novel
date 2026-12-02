@@ -1,0 +1,15 @@
+.foreshadow-board { flex: 1; min-height: 0; padding: 14px clamp(16px, 4vw, 54px) 36px; overflow-y: auto; }
+.foreshadow-heading, .foreshadow-links, .foreshadow-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.foreshadow-heading { margin-bottom: 15px; }
+.foreshadow-heading h2 { margin: 0 6px 0 0; font-family: var(--display-font); }
+.foreshadow-heading > input { flex: 1; max-width: 320px; min-width: 170px; }
+.foreshadow-card { display: grid; justify-items: start; gap: 8px; margin-bottom: 10px; }
+.foreshadow-card h3 { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(16px * var(--ui-scale)); }
+.foreshadow-card blockquote { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.foreshadow-card small, .payoff-option small { color: var(--muted); }
+.payoff-picker { display: grid; gap: 6px; width: 100%; max-width: 540px; min-width: 0; margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 4px; }
+.payoff-picker legend { padding: 0 4px; }
+.payoff-picker > input { min-width: 0; width: 100%; }
+.payoff-option { display: flex; align-items: center; gap: 8px; padding: 4px; cursor: pointer; }
+.payoff-option > input { width: 16px; height: 16px; flex: none; }
+.payoff-option span { display: grid; overflow-wrap: anywhere; }

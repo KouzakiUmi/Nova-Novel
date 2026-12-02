@@ -341,9 +341,17 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     }
     const arcRoute = path.match(/^\/api\/character-arcs\/([^/]+)$/);
     if (arcRoute && method === "PUT") { json(response, 200, { arc: store.saveCharacterArc(arcRoute[1]!, { motivation: typeof input.motivation === "string" ? input.motivation : "", goal: typeof input.goal === "string" ? input.goal : "", conflict: typeof input.conflict === "string" ? input.conflict : "", epiphany: typeof input.epiphany === "string" ? input.epiphany : "", notes: typeof input.notes === "string" ? input.notes : "" }) }); return; }
-    if (path === "/api/annotations" && method === "POST") { const created = store.createAnnotation({ projectId: requiredString(input.projectId, "projectId"), sceneId: requiredString(input.sceneId, "sceneId"), kind: input.kind as "comment" | "question" | "todo", body: requiredString(input.body, "body", 20_000), ...(input.range && typeof input.range === "object" ? { range: input.range as SceneAnnotation["range"] } : {}) }); json(response, 201, { annotation: created }); return; }
+    if (path === "/api/annotations" && method === "POST") { const created = store.createAnnotation({ projectId: requiredString(input.projectId, "projectId"), sceneId: requiredString(input.sceneId, "sceneId"), kind: input.kind as SceneAnnotation["kind"], body: requiredString(input.body, "body", 20_000), ...(input.range && typeof input.range === "object" ? { range: input.range as SceneAnnotation["range"] } : {}) }); json(response, 201, { annotation: created }); return; }
     const annotationRoute = path.match(/^\/api\/annotations\/([^/]+)$/);
-    if (annotationRoute && method === "PATCH") { json(response, 200, { annotation: store.updateAnnotation(annotationRoute[1]!, { ...(typeof input.body === "string" ? { body: input.body } : {}), ...(typeof input.status === "string" ? { status: input.status as "open" | "resolved" } : {}) }) }); return; }
+    if (annotationRoute && method === "PATCH") {
+      const annotation = store.updateAnnotation(annotationRoute[1]!, {
+        ...(typeof input.body === "string" ? { body: input.body } : {}),
+        ...(input.status !== undefined ? { status: requiredString(input.status, "批注状态") as SceneAnnotation["status"] } : {}),
+        ...(input.payoffSceneId !== undefined ? { payoffSceneId: requiredString(input.payoffSceneId, "回收场景", 200) } : {}),
+      });
+      json(response, 200, { annotation });
+      return;
+    }
     // 作者录入元素：与既有元素同一张表，来源标记为作者设定并默认已确认。
     if (path === "/api/elements" && method === "POST") {
       const projectId = requiredString(input.projectId, "projectId");

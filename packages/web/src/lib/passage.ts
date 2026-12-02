@@ -1,6 +1,28 @@
 import type { Editor } from "@tiptap/react";
+import { TextSelection } from "@tiptap/pm/state";
 
 export interface Passage { quote: string; blockId?: string }
+
+export interface WritingLocation {
+  projectId: string;
+  sceneId: string;
+  body: string;
+  anchor: number;
+  head: number;
+  scrollTop: number;
+}
+
+/** The editor selection can point backwards. Restore both ends only in the same text. */
+export function restoreWritingLocation(editor: Editor, paper: HTMLElement, origin: WritingLocation): boolean {
+  const { doc, tr, selection } = editor.state;
+  const same = editor.getText({ blockSeparator: "\n\n" }) === origin.body &&
+    [origin.anchor, origin.head].every(pos => pos >= 1 && pos < doc.content.size && doc.resolve(pos).parent.inlineContent);
+  if (same) editor.view.dispatch(tr.setSelection(TextSelection.create(doc, origin.anchor, origin.head)));
+  else if (!selection.empty) editor.view.dispatch(tr.setSelection(TextSelection.near(selection.$head)));
+  editor.view.focus();
+  paper.scrollTop = origin.scrollTop;
+  return same;
+}
 
 /** Follow the stored paragraph anchor against the actual editor, including unsaved drafts. */
 export function selectPassage(editor: Editor, sceneId: string, passage: Passage): boolean {

@@ -20,3 +20,4 @@
 .scene-tree .chapter-row strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .scene-tree .chapter-row > :is(svg, span) { flex: none; }
 .scene-tree .scene-row + .chapter-row { margin-top: 8px; }
+.reading-return { display: flex; padding: 5px 12px; border-bottom: 1px solid var(--line); background: var(--paper); }

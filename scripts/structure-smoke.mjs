@@ -47,11 +47,19 @@ try {
   await clickText("新建场景");
   await waitBody("门外的陌生人");
   await clickText("故事");
+  await clickText("门外的陌生人");
+  await until(() => evaluate('document.querySelector("[aria-label=场景标题]")?.value === "门外的陌生人"'), "选中第二章第一场");
+  assert.equal(await evaluate('document.querySelector("[aria-label=场景章内位置]").value'), "1");
   await clickText("关门前的收据");
+  await until(() => evaluate('document.querySelector("[aria-label=场景标题]")?.value === "关门前的收据"'), "选中要跨章移动的场景");
   await evaluate("document.querySelector('select[aria-label=\"场景所属章节\"]').selectedIndex=1;document.querySelector('select[aria-label=\"场景所属章节\"]').dispatchEvent(new Event('change',{bubbles:true}))");
-  await setNative('input[aria-label="场景叙述顺序"]', "2");
+  assert.equal(await evaluate('document.querySelector("[aria-label=场景章内位置]").value'), "2");
+  await setNative('input[aria-label="场景章内位置"]', "2");
   await clickText("保存结构");
-  const bootstrap = await (await fetch(`${serverUrl}/api/bootstrap`)).json();
+  const bootstrap = await until(async () => {
+    const state = await (await fetch(`${serverUrl}/api/bootstrap`)).json();
+    return state.scenes.find(scene => scene.title === "关门前的收据")?.chapterId === state.chapters[1]?.chapterId ? state : null;
+  }, "跨章排序已保存");
   assert.equal(bootstrap.chapters.length, 2);
   assert.equal(bootstrap.scenes.length, 2);
   assert.equal(bootstrap.chapters[1].title, "第二章 · 寻找旧主人");

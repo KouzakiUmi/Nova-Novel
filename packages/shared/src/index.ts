@@ -589,14 +589,18 @@ export interface SceneAnnotation {
   annotationId: Id;
   projectId: Id;
   sceneId: Id;
-  kind: "comment" | "question" | "todo";
+  kind: "comment" | "question" | "todo" | "foreshadow";
   body: string;
   status: "open" | "resolved";
   range?: { from: number; to: number; baseText: string; textHash: string };
   createdAt: ISODateTime;
   updatedAt: ISODateTime;
   resolvedAt?: ISODateTime;
+  /** 作者指定的回收场，仅用于已回收的伏笔。 */
+  payoffSceneId?: Id;
 }
+
+export type AnnotationPatch = Partial<Pick<SceneAnnotation, "body" | "status" | "payoffSceneId">>;
 
 export interface CharacterArcProfile {
   entityId: Id;
