@@ -869,3 +869,43 @@ test("已有作品可限定章节提取，失败暂停，按原句逐项审阅�
     assert.deepEqual(env.knowledge.listEntities(project.projectId).map(e => e.name).sort(), ["甲的钥匙", "乙的钥匙"].sort());
   } finally { await env.close(); }
 });
+
+test("同名与共用别名的提取提案留在审阅，标量歧义不会成为关系，作者可用唯一名称或实体 ID 指明", async () => {
+  const quote = "小陈把船交给阿溪。";
+  const env = createTestEnv(() => JSON.stringify({
+    newElements: [{ name: "小陈", quote, aliases: [], proposalId: "duplicate" }],
+    factProposals: [
+      { subjectName: "小陈", predicate: "交给", value: "阿溪", quote, proposalId: "ambiguous" },
+      { subjectName: "阿溪", predicate: "同行", value: "小陈", quote, proposalId: "scalar" },
+    ],
+    eventProposals: [{ subjectName: "小陈", kind: "交接", toValue: "已交付", quote, proposalId: "event" }],
+  }));
+  try {
+    const base = await env.start();
+    const { project, revision } = env.store.importProject({ chapters: [{ title: "开船", scenes: [{ title: "出发", body: quote }] }] });
+    const { projectId, activeRouteId: routeId } = project;
+    const add = (name: string) => env.knowledge.addEntity({ projectId, routeId, name, type: "character", reviewState: "confirmed", sourceKind: "author_setting" });
+    const first = add("陈青"), second = add("陈陌"), third = add("阿溪");
+    for (const id of [first, second]) env.knowledge.addAlias(projectId, id, "小陈");
+    const scene = env.store.listScenes(projectId)[0]!;
+    env.knowledge.indexScene(scene, revision.revisionId);
+    const post = (path: string, data: unknown) => fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    const { artifactId, factProposals } = await (await post("/api/assist/extract-ledger", { projectId, sceneId: scene.sceneId })).json() as ExtractedLedgerBundle;
+    assert.equal(factProposals[0]?.subjectId, undefined);
+    const apply = (ids: string[], acceptanceId: string, proposalEdits?: Record<string, unknown>) => post("/api/assist/extract-ledger/apply", { projectId, sceneId: scene.sceneId, artifactId, selectedProposalIds: ids, acceptanceId, proposalEdits });
+    for (const id of ["duplicate", "ambiguous", "event"]) {
+      const refused = await apply([id], "refuse_" + id);
+      assert.equal(refused.status, 409);
+      assert.equal((await refused.json()).error.code, "AMBIGUOUS_ENTITY");
+    }
+    assert.equal(env.knowledge.listFacts(projectId).length, 0);
+    const confirmed = await apply(["scalar", "ambiguous", "event"], "disambiguated", { ambiguous: { subjectName: first, value: third }, event: { subjectName: "陈陌" } });
+    assert.equal(confirmed.status, 200, await confirmed.text());
+    const facts = env.knowledge.listFacts(projectId);
+    assert.equal(facts.find(f => f.predicate === "同行")?.value, "小陈");
+    const directed = facts.find(f => f.predicate === "交给");
+    assert.equal(directed?.subjectId, first);
+    assert.deepEqual(directed?.value, { entityId: third });
+    assert.equal(env.knowledge.listEvents(projectId)[0]?.subjectId, second);
+  } finally { await env.close(); }
+});

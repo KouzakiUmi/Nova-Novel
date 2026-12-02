@@ -88,6 +88,27 @@ function parseJson(raw: string): Record<string, unknown> {
   }
 }
 
+/** Restrict implicit links to names with one confirmed referent on this route. */
+class ExtractionEntityNames {
+  private readonly byName = new Map<string, Set<string>>();
+  readonly byId = new Map<string, Entity>();
+  constructor(entities: Entity[]) { for (const entity of entities) this.add(entity); }
+  add(entity: Entity) {
+    this.byId.set(entity.entityId, entity);
+    for (const name of [entity.name, ...entity.aliases]) {
+      const ids = this.byName.get(name) ?? new Set<string>();
+      ids.add(entity.entityId);
+      this.byName.set(name, ids);
+    }
+  }
+  resolve(name: string, rejectAmbiguity = false) {
+    if (this.byId.has(name)) return name;
+    const ids = this.byName.get(name);
+    if (ids?.size === 1) return ids.values().next().value;
+    if (rejectAmbiguity && ids && ids.size > 1) throw new DomainError(409, "AMBIGUOUS_ENTITY", `「${name}」对应多个元素。请使用唯一名称或元素 ID 区分，或取消勾选这项提案。`);
+  }
+}
+
 export function parseElementDesignCards(raw: string, fallbackType: Entity["type"] = "character"): ElementDesignCard[] {
   const value = parseJson(raw);
   const rawCards = Array.isArray(value.cards)
@@ -1173,8 +1194,7 @@ export class CreativeAssistService {
       });
     }
 
-    const resolveExistingId = (name: string): string | undefined =>
-      entities.find((e) => e.name === name || e.aliases.includes(name))?.entityId;
+    const existingNames = new ExtractionEntityNames(entities);
 
     const factProposals: ExtractedFactProposal[] = [];
     for (let i = 0; i < rawFacts.length; i++) {
@@ -1188,7 +1208,7 @@ export class CreativeAssistService {
         continue;
       }
       const subjectName = text(obj.subjectName, "事实主体名称", 200);
-      const subjectId = resolveExistingId(subjectName);
+      const subjectId = existingNames.resolve(subjectName);
       const semanticType: FactAssertion["semanticType"] =
         typeof obj.semanticType === "string" && SEMANTIC_TYPES.includes(obj.semanticType as FactAssertion["semanticType"])
           ? (obj.semanticType as FactAssertion["semanticType"])
@@ -1217,7 +1237,7 @@ export class CreativeAssistService {
         continue;
       }
       const subjectName = text(obj.subjectName, "事件主体名称", 200);
-      const subjectId = resolveExistingId(subjectName);
+      const subjectId = existingNames.resolve(subjectName);
       eventProposals.push({
         proposalId: typeof obj.proposalId === "string" && obj.proposalId.trim() ? obj.proposalId.trim() : `ep-${i + 1}`,
         subjectName,
@@ -1329,36 +1349,43 @@ export class CreativeAssistService {
     let revision: Revision | undefined;
     // 元素、事实、事件与场景关联同事务写入：任一步失败整体回滚，不留半成品。
     const applyAll = this.db.transaction(() => {
-      const nameToEntityId = new Map<string, string>();
-      for (const existing of this.knowledge.listEntities(project.projectId).filter(entity => entity.routeId === scene.routeId)) {
-        nameToEntityId.set(existing.name, existing.entityId);
-        for (const alias of existing.aliases) nameToEntityId.set(alias, existing.entityId);
+      const names = new ExtractionEntityNames(this.knowledge.listEntities(project.projectId).filter(entity => entity.routeId === scene.routeId && entity.reviewState === "confirmed"));
+      const proposedNames = new Map<string, number>();
+      for (const element of reviewedElements) {
+        for (const name of new Set([element.name, ...element.aliases])) proposedNames.set(name, (proposedNames.get(name) ?? 0) + 1);
       }
+      const resolveSubject = (item: ExtractedFactProposal | ExtractedEventProposal) => {
+        const id = names.resolve(item.subjectName, true);
+        if (edits[item.proposalId]?.subjectName !== undefined) return id;
+        // A frozen ID survives a rename. It cannot resolve a currently ambiguous label or change routes.
+        if (item.subjectId && names.byId.has(item.subjectId)) return item.subjectId;
+        return id;
+      };
 
       for (const elem of reviewedElements) {
         if (!validEvidenceIds.has(elem.evidenceId)) {
           throw new DomainError(400, "INVALID_EVIDENCE", `提取元素「${elem.name}」缺少当前场景正文的有效证据`);
         }
-        const existingId = nameToEntityId.get(elem.name);
+        if (proposedNames.get(elem.name)! > 1) throw new DomainError(409, "AMBIGUOUS_ENTITY", `所选提案中的「${elem.name}」对应多个元素，请分别审阅或修改名称。`);
+        const existingId = names.resolve(elem.name, true);
         // 命中已有元素时保留其简介与来源，不用空摘要覆盖。
-        const existingEntity = existingId ? this.knowledge.listEntities(project.projectId).find((e) => e.entityId === existingId) : undefined;
+        const existingEntity = existingId ? names.byId.get(existingId) : undefined;
         const nextSummary = typeof elem.summary === "string" && elem.summary.trim() ? elem.summary.slice(0, 10000) : existingEntity?.summary ?? "";
         const entityId = this.knowledge.addEntity!({
           ...(existingId ? { entityId: existingId } : {}),
           projectId: project.projectId,
           type: ENTITY_TYPES.includes(elem.type) ? elem.type : "item",
-          name: requiredString(elem.name, "name", 200),
+          name: existingEntity?.name ?? requiredString(elem.name, "name", 200),
           summary: nextSummary,
           routeId: scene.routeId,
           sourceKind: existingEntity?.sourceKind ?? "manuscript",
           reviewState: "confirmed",
         });
-        nameToEntityId.set(elem.name, entityId);
         for (const alias of elem.aliases ?? []) {
           this.knowledge.addAlias?.(project.projectId, entityId, alias);
-          nameToEntityId.set(alias, entityId);
         }
         const saved = this.knowledge.listEntities(project.projectId).find((e) => e.entityId === entityId);
+        if (saved) names.add(saved);
         if (saved && !createdEntities.some((e) => e.entityId === entityId)) createdEntities.push(saved);
       }
 
@@ -1366,11 +1393,11 @@ export class CreativeAssistService {
         if (!validEvidenceIds.has(fact.evidenceId)) {
           throw new DomainError(400, "INVALID_EVIDENCE", `提取事实「${fact.subjectName} · ${fact.predicate}」缺少当前场景正文的有效证据`);
         }
-        const subjectId = fact.subjectId ?? nameToEntityId.get(fact.subjectName);
+        const subjectId = resolveSubject(fact);
         if (!subjectId) {
           throw new DomainError(400, "SUBJECT_NOT_FOUND", `事实主体「${fact.subjectName}」尚未入库，请先勾选或创建对应元素`);
         }
-        const targetEntityId = nameToEntityId.get(fact.value);
+        const targetEntityId = names.resolve(fact.value);
         const value: FactAssertion["value"] = targetEntityId && targetEntityId !== subjectId ? { entityId: targetEntityId } : fact.value;
         const factId = this.knowledge.addFact!({
           projectId: project.projectId,
@@ -1392,7 +1419,7 @@ export class CreativeAssistService {
         if (!validEvidenceIds.has(ev.evidenceId)) {
           throw new DomainError(400, "INVALID_EVIDENCE", `提取事件「${ev.subjectName} · ${ev.kind}」缺少当前场景正文的有效证据`);
         }
-        const subjectId = ev.subjectId ?? nameToEntityId.get(ev.subjectName);
+        const subjectId = resolveSubject(ev);
         if (!subjectId) {
           throw new DomainError(400, "SUBJECT_NOT_FOUND", `事件主体「${ev.subjectName}」尚未入库，请先勾选或创建对应元素`);
         }
