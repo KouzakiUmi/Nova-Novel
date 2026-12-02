@@ -8,6 +8,7 @@ import {
 } from "@nova-novel/shared";
 import { DomainError, EXAMPLE_IDEAS, cardKey, initialManifest, planHash, requiredString, versionNumber, type RevisionManifest } from "./domain.js";
 import { newId, now, sha256, stableHash } from "./utils.js";
+import { orderManuscript, revisionNarration } from "./narration.js";
 import type { ImportedScene, NovaBackup } from "./transfer.js";
 import { parseStoryOrderFromTime } from "./knowledge/index.js";
 
@@ -205,6 +206,8 @@ export class DomainStore {
   getManifest(revisionId: string): RevisionManifest {
     const manifest = this.json<RevisionManifest>("SELECT b.json FROM revisions r JOIN blobs b ON b.blob_id=r.manifest_blob_id WHERE r.revision_id=?", revisionId);
     if (!manifest) throw new DomainError(404, "NOT_FOUND", "修订清单不存在");
+    orderManuscript(manifest);
+    revisionNarration(this.db, revisionId, () => manifest);
     return manifest;
   }
   private resolveRevision(projectId: string, revisionId?: string): string {
@@ -385,6 +388,7 @@ export class DomainStore {
     }));
   }
   private writeRevision(revision: Revision, manifest: RevisionManifest): void {
+    orderManuscript(manifest);
     manifest.storyGraph.revisionId = revision.revisionId;
     manifest.scenes = manifest.scenes.map(scene => ({ ...scene, baseRevisionId: revision.revisionId }));
     this.db.prepare("INSERT INTO revisions(revision_id,project_id,branch_id,manifest_blob_id,json) VALUES(?,?,?,?,?)")
@@ -963,6 +967,7 @@ export class DomainStore {
           const targetScenes = manifest.scenes.filter(item => item.chapterId === change.chapterId && item.sceneId !== scene.sceneId).sort((a, b) => a.narrationOrder - b.narrationOrder);
           targetScenes.splice(Math.max(0, Math.min(change.narrationOrder - 1, targetScenes.length)), 0, scene);
           targetScenes.forEach((item, index) => { item.narrationOrder = index + 1; });
+          orderManuscript(manifest, true);
         }
       }
       for (const scene of changeset.sceneAdditions ?? []) {

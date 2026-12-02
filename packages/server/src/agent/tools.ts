@@ -46,7 +46,7 @@ export function novelTools(store: DomainStore, knowledge: KnowledgeService, task
   const graph = store.getStoryGraph(project.projectId, query.revisionId);
   const workflowDefinitions = workflowCatalog.listDefinitions();
   const worldService = frozenKnowledge as KnowledgeService & Partial<Pick<SqliteKnowledgeService, "getWorldState">>;
-  const state = worldService.getWorldState?.(project.projectId, routeId, storyOrder, query.revisionId);
+  const state = worldService.getWorldState?.(project.projectId, routeId, storyOrder, query.revisionId, query.narrationOrder);
   const result = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: {} });
   const tools: ToolDefinition[] = [
     defineTool({ name: "novel_search", label: "查找小说资料", description: "按关键词检索任务冻结范围内的可见事实、原文证据与拟发生的选定计划。", parameters: Type.Object({ query: Type.String({ maxLength: 1000 }) }), async execute(_id, args) {
@@ -85,7 +85,7 @@ export function novelTools(store: DomainStore, knowledge: KnowledgeService, task
     } }),
     defineTool({ name: "novel_world_state", label: "读取世界状态", description: "读取冻结故事时点或更早时点的物品持有、位置与数量；可筛选元素 ID，不向未来查询。", parameters: Type.Object({ entityId: Type.Optional(Type.String()), storyOrder: Type.Optional(Type.Number()) }), async execute(_id, args) {
       if (scene && args.storyOrder !== undefined && (storyOrder === undefined || args.storyOrder > storyOrder)) throw new Error("不能查询任务时点之后的世界状态");
-      const selectedState = args.storyOrder === undefined ? state : worldService.getWorldState?.(project.projectId, routeId, args.storyOrder, query.revisionId);
+      const selectedState = args.storyOrder === undefined ? state : worldService.getWorldState?.(project.projectId, routeId, args.storyOrder, query.revisionId, query.narrationOrder);
       const visible = new Set(entities.map(entity => entity.entityId));
       return result(selectedState ? { ...selectedState, entries: selectedState.entries.filter(entry => visible.has(entry.subjectId) && (!args.entityId || entry.subjectId === args.entityId)).map(entry => ({ ...entry, beliefs: entry.beliefs.filter(belief => belief.holderId === query.povEntityId), evidenceQuotes: entry.evidenceQuotes.filter(quote => context.evidence.some(evidence => evidence.quote === quote)) })).filter(entry => !hasHidden(entry)) } : { facts: context.facts.filter(fact => !args.entityId || fact.subjectId === args.entityId) });
     } }),

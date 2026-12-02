@@ -20,6 +20,8 @@ import type {
   WorldEvent,
 } from "@nova-novel/shared";
 import type { ConsistencyIssue, KnowledgeService } from "../contracts.js";
+import type { RevisionManifest } from "../domain.js";
+import { orderManuscript, revisionNarration } from "../narration.js";
 
 /**
  * better-sqlite3.Database 的结构化最小子集；better-sqlite3.Database 天然满足此接口，
@@ -966,7 +968,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
     return base;
   }
 
-  private toEvidence(row: EvidenceRow): Evidence {
+  private toEvidence(row: EvidenceRow, revisionId: string): Evidence {
     const base: Evidence = {
       evidenceId: row.evidence_id,
       projectId: row.project_id,
@@ -978,7 +980,8 @@ export class SqliteKnowledgeService implements KnowledgeService {
     };
     if (row.scene_id !== null) base.sceneId = row.scene_id;
     if (row.block_id !== null) base.blockId = row.block_id;
-    if (row.narration_order !== null) base.narrationOrder = row.narration_order;
+    const narration = row.scene_id === null ? row.narration_order : this.narrationAt(revisionId, row.scene_id, row.narration_order);
+    if (narration !== null) base.narrationOrder = narration;
     if (row.story_order !== null) base.storyOrder = row.story_order;
     return base;
   }
@@ -999,7 +1002,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
       const key = row.block_id ?? row.content_hash;
       if (!byBlock.has(key) || row.source_revision_id === revisionId) byBlock.set(key, row);
     }
-    return [...byBlock.values()].map(row => this.toEvidence(row));
+    return [...byBlock.values()].map(row => this.toEvidence(row, revisionId));
   }
 
   /** 工作区只读取本修订逐场登记的证据和事实/事件仍引用的 ID。 */
@@ -1044,7 +1047,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
             AND r.scene_id=e.scene_id AND r.route_id=e.route_id))
       ORDER BY e.rowid`, projectId, revisionId);
     for (const row of settings) if (sha256(row.quote) === row.content_hash) evidence.set(row.evidence_id, row);
-    return [...evidence.values()].map(row => this.toEvidence(row));
+    return [...evidence.values()].map(row => this.toEvidence(row, revisionId));
   }
 
   // ---------- 提及解析与知识边界 ----------
@@ -1088,6 +1091,23 @@ export class SqliteKnowledgeService implements KnowledgeService {
     return sourceRef !== undefined && sourceRef.body_hash === ref.body_hash && sourceRef.narration_order === ref.narration_order && sourceRef.story_order === ref.story_order;
   }
 
+  /** A historical keyword index can still have chapter-local counters. Cache only
+   * the current lookup's coordinates; the immutable manuscript remains authoritative. */
+  private narrationAt(revisionId: string, sceneId: string, indexed: number | null): number | null {
+    const orders = revisionNarration(this.db, revisionId, () => {
+      if (this.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='revisions'")) {
+        const row = this.get<{ json: string }>("SELECT b.json FROM revisions r JOIN blobs b ON b.blob_id=r.manifest_blob_id WHERE r.revision_id=?", revisionId);
+        if (row) {
+          const manifest: RevisionManifest = JSON.parse(row.json);
+          orderManuscript(manifest);
+          return manifest;
+        }
+      }
+      return undefined;
+    });
+    return orders ? orders.get(sceneId) ?? null : indexed;
+  }
+
   private evidenceSourceCheck(row: EvidenceRow, projectId: string, routeId: string, revisionId: string | undefined, storyOrder: number | null, narrationOrder: number | null = null): EvidenceCheck {
     if (row.project_id !== projectId || row.route_id !== routeId || row.source_kind !== "manuscript" || revisionId === undefined || row.scene_id === null) return "source_missing";
     const ref = this.get<SceneRefRow>(
@@ -1096,22 +1116,25 @@ export class SqliteKnowledgeService implements KnowledgeService {
     if (!ref || !this.evidenceSourceCompatible(row, ref)) return "source_missing";
     if (row.story_order !== null && storyOrder === null) return "story_order_unknown";
     if (row.story_order !== null && storyOrder !== null && row.story_order > storyOrder) return "out_of_story_order";
-    if (narrationOrder !== null && row.narration_order !== null && row.narration_order > narrationOrder) return "out_of_narration_order";
+    if (narrationOrder !== null) {
+      const order = this.narrationAt(revisionId, row.scene_id, ref.narration_order);
+      if (order === null || order > narrationOrder) return "out_of_narration_order";
+    }
     return "ok";
   }
 
-  private factSourceValid(row: FactRow, revisionId: string | undefined, storyOrder: number | null): boolean {
+  private factSourceValid(row: FactRow, revisionId: string | undefined, storyOrder: number | null, narrationOrder: number | null = null): boolean {
     if (row.source_kind === "author_setting") return true;
     if (row.source_kind !== "manuscript") return false;
     return parseJsonArray(row.evidence_ids).some((id) => {
       const evidence = this.get<EvidenceRow>("SELECT * FROM kw_evidence WHERE evidence_id = ?", id);
-      return evidence !== undefined && this.evidenceSourceCheck(evidence, row.project_id, row.route_id, revisionId, storyOrder) === "ok";
+      return evidence !== undefined && this.evidenceSourceCheck(evidence, row.project_id, row.route_id, revisionId, storyOrder, narrationOrder) === "ok";
     });
   }
 
   private secretVisibleTo(
     projectId: string, routeId: string, secretId: string,
-    pov: string | undefined, storyOrder: number | null, purpose: ContextQuery["purpose"], revisionId?: string,
+    pov: string | undefined, storyOrder: number | null, purpose: ContextQuery["purpose"], revisionId?: string, narrationOrder: number | null = null,
   ): boolean {
     if (purpose === "planning") return true; // 总体规划允许全知设定，由上层标注分区
     const permissions = this.all<FactRow>(
@@ -1120,7 +1143,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
        ORDER BY valid_from_order, fact_id`,
       projectId, routeId, secretId,
     );
-    return permissions.some((row) => this.factActiveAt(row, storyOrder) && this.factSourceValid(row, revisionId, storyOrder) &&
+    return permissions.some((row) => this.factActiveAt(row, storyOrder) && this.factSourceValid(row, revisionId, storyOrder, narrationOrder) &&
       (row.predicate === "known_by" ? pov !== undefined && row.value_entity_id === pov : storyOrder !== null && row.valid_from_order !== null));
   }
 
@@ -1137,16 +1160,19 @@ export class SqliteKnowledgeService implements KnowledgeService {
    * 事件是否属于当前投影的权威范围：绑定场景的事件须随其场景引用存在于指定修订，
    * 未绑定场景的事件视为作者直接设定，始终有效。revisionId 未给出时不按修订过滤。
    */
-  private eventAuthoritative(ev: EventRow, revisionId?: string): boolean {
+  private eventAuthoritative(ev: EventRow, revisionId?: string, narrationOrder: number | null = null): boolean {
     if (ev.scene_id === null || revisionId === undefined) return true;
     const ref = this.get<SceneRefRow>(
-      "SELECT scene_id FROM kw_scene_refs WHERE project_id = ? AND route_id = ? AND revision_id = ? AND scene_id = ?",
+      "SELECT narration_order FROM kw_scene_refs WHERE project_id = ? AND route_id = ? AND revision_id = ? AND scene_id = ?",
       ev.project_id, ev.route_id, revisionId, ev.scene_id,
     );
-    return ref !== undefined;
+    if (!ref) return false;
+    if (narrationOrder === null) return true;
+    const order = this.narrationAt(revisionId, ev.scene_id, ref.narration_order);
+    return order !== null && order <= narrationOrder;
   }
 
-  getWorldState(projectId: string, routeId: string, storyOrder?: number, revisionId?: string): WorldStateSnapshot {
+  getWorldState(projectId: string, routeId: string, storyOrder?: number, revisionId?: string, narrationOrder: number | null = null): WorldStateSnapshot {
     const order = storyOrder ?? null;
     const subjects = new Set<string>();
     const unknownSubjects = new Set<string>();
@@ -1157,13 +1183,13 @@ export class SqliteKnowledgeService implements KnowledgeService {
       "SELECT * FROM kw_facts WHERE project_id = ? AND route_id = ? AND review_state = 'confirmed' AND semantic_type IN ('world_fact', 'belief') AND source_kind != 'selected_plan'",
       projectId, routeId,
     ).filter((row) => {
-      if (!this.factSourceValid(row, revisionId, order)) {
+      if (!this.factSourceValid(row, revisionId, order, narrationOrder)) {
         factSourceMissing += 1;
         if (order === null && row.source_kind === "manuscript") {
           let sourceTimeUnknown = false;
           for (const id of parseJsonArray(row.evidence_ids)) {
             const evidence = this.get<EvidenceRow>("SELECT * FROM kw_evidence WHERE evidence_id = ?", id);
-            if (evidence && this.evidenceSourceCheck(evidence, projectId, routeId, revisionId, order) === "story_order_unknown") {
+            if (evidence && this.evidenceSourceCheck(evidence, projectId, routeId, revisionId, order, narrationOrder) === "story_order_unknown") {
               unknownEvidence.add(id);
               unknownSubjects.add(row.subject_id);
               sourceTimeUnknown = true;
@@ -1182,7 +1208,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
     const eventRows = this.all<EventRow>(
       "SELECT * FROM kw_world_events WHERE project_id = ? AND route_id = ? AND review_state = 'confirmed'",
       projectId, routeId,
-    ).filter((e) => this.eventAuthoritative(e, revisionId));
+    ).filter((e) => this.eventAuthoritative(e, revisionId, narrationOrder));
     for (const f of factRows) subjects.add(f.subject_id);
     for (const e of eventRows) subjects.add(e.subject_id);
     for (const subjectId of unknownSubjects) subjects.add(subjectId);
@@ -1190,7 +1216,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
     const evidenceQuote = (evidenceId: string): string | null => {
       const row = this.get<EvidenceRow>("SELECT * FROM kw_evidence WHERE evidence_id = ?", evidenceId);
       if (!row) return null;
-      const verdict = this.evidenceSourceCheck(row, projectId, routeId, revisionId, order);
+      const verdict = this.evidenceSourceCheck(row, projectId, routeId, revisionId, order, narrationOrder);
       if (verdict === "story_order_unknown") unknownEvidence.add(evidenceId);
       return verdict === "ok" ? row.quote : null;
     };
@@ -1343,7 +1369,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
     const hiddenSecrets = new Set<string>();
     const hiddenNames = new Set<string>();
     for (const secret of this.all<{ entity_id: string }>("SELECT entity_id FROM kw_entities WHERE project_id = ? AND route_id = ? AND type = 'secret'", query.projectId, query.routeId)) {
-      if (this.secretVisibleTo(query.projectId, query.routeId, secret.entity_id, pov, storyOrder, query.purpose, query.revisionId)) continue;
+      if (this.secretVisibleTo(query.projectId, query.routeId, secret.entity_id, pov, storyOrder, query.purpose, query.revisionId, narrationOrder)) continue;
       hiddenSecrets.add(secret.entity_id);
       for (const name of this.secretAliases(secret.entity_id)) hiddenNames.add(name);
     }
@@ -1468,7 +1494,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
     const collectEvidence = (id: string) => {
       if (evidenceById.has(id)) return;
       const { row, verdict } = readEvidence(id);
-      if (row && verdict === "ok") evidenceById.set(id, this.toEvidence(row));
+      if (row && verdict === "ok") evidenceById.set(id, this.toEvidence(row, query.revisionId));
     };
 
     for (const fact of facts) {
@@ -1555,7 +1581,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
       if (!entity) continue;
       if (entity.type === "item") {
         const snapshot = this.getWorldState(
-            scene.projectId, scene.routeId, storyOrder ?? undefined, scene.baseRevisionId,
+            scene.projectId, scene.routeId, storyOrder ?? undefined, scene.baseRevisionId, scene.narrationOrder,
           );
         const state = snapshot.entries.find((e) => e.subjectId === entityId);
         if (!state) continue;
@@ -1604,7 +1630,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
           });
         }
       } else if (entity.type === "secret") {
-        const visible = this.secretVisibleTo(scene.projectId, scene.routeId, entityId, scene.pov, storyOrder, "scene_writing", scene.baseRevisionId);
+        const visible = this.secretVisibleTo(scene.projectId, scene.routeId, entityId, scene.pov, storyOrder, "scene_writing", scene.baseRevisionId, scene.narrationOrder);
         if (!visible) {
           issues.push({
             issueId: newId("issue"),

@@ -63,9 +63,10 @@ try {
   assert.equal(bootstrap.chapters.length, 2);
   assert.equal(bootstrap.scenes.length, 2);
   assert.equal(bootstrap.chapters[1].title, "第二章 · 寻找旧主人");
-  assert.equal(bootstrap.scenes[0].chapterId, bootstrap.chapters[1].chapterId);
-  assert.equal(bootstrap.scenes[0].narrationOrder, 2);
-  assert.equal(bootstrap.scenes[1].narrationOrder, 1);
+  const moved = bootstrap.scenes.find(scene => scene.title === "关门前的收据");
+  assert.equal(moved.chapterId, bootstrap.chapters[1].chapterId);
+  assert.equal(moved.narrationOrder, 2);
+  assert.equal(bootstrap.scenes.find(scene => scene.title === "门外的陌生人").narrationOrder, 1);
   const screenshot = await send("Page.captureScreenshot", { format: "png" });
   await writeFile(join(root, "story-structure.png"), Buffer.from(screenshot.data, "base64"));
   assert.equal(consoleErrors.length, 0);

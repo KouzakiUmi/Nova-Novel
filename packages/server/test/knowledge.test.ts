@@ -512,6 +512,31 @@ test("一致性检查使用冻结修订的场景时点，不借用其他修订�
   assert.ok(!kb.checkConsistency({ ...target, baseRevisionId: OTHER_REVISION }, "他道出失踪秘密。").some((i) => i.severity === "conflict"));
 });
 
+test("同一天的后场获知或揭晓只在讲到该场后授权，后场物品事件也不进入早场状态", () => {
+  for (const predicate of ["known_by", "revealed"]) {
+    const kb = newService();
+    const common = { projectId: PROJECT, routeId: ROUTE, sourceKind: "author_setting" as const, reviewState: "confirmed" as const };
+    const secret = kb.addEntity({ ...common, type: "secret", name: "银扣真相" });
+    const token = kb.addEntity({ ...common, type: "item", name: "银扣" });
+    const early = sceneOf({ sceneId: "early", narrationOrder: 1, storyTime: "1", pov: "pov", body: "看见了一枚银扣。" });
+    const late = sceneOf({ sceneId: "late", narrationOrder: 2, storyTime: "1", pov: "pov", body: "他知道了银扣真相。" });
+    kb.indexScene(early, REVISION);
+    kb.indexScene(late, REVISION);
+    const [proof] = kb.listSceneEvidence(PROJECT, late.sceneId, REVISION);
+    const fact = { ...common, subjectId: secret, semanticType: "world_fact" as const };
+    kb.addFact({ ...fact, predicate, value: { entityId: "pov" }, sourceKind: "manuscript", validFromOrder: 1, evidenceIds: [proof!.evidenceId] });
+    kb.addFact({ ...fact, predicate: "真相", value: "银扣是王印" });
+    kb.addEvent({ ...common, subjectId: token, kind: "item.move_location", sceneId: late.sceneId, storyOrder: 1, toValue: "木盒" });
+    const query = baseQuery({ query: "银扣", storyOrder: 1, povEntityId: "pov", narrationOrder: 1 });
+    assert.ok(!kb.queryContext(query).facts.some(f => f.subjectId === secret));
+    assert.ok(kb.queryContext({ ...query, narrationOrder: 2 }).facts.some(f => f.predicate === "真相"));
+    assert.ok(kb.checkConsistency(early, "他说出了银扣真相。").some(i => i.title.includes("秘密")));
+    assert.ok(!kb.checkConsistency(late, "他说出了银扣真相。").some(i => i.title.includes("秘密")));
+    assert.ok(!kb.getWorldState(PROJECT, ROUTE, 1, REVISION, 1).entries.some(entry => entry.location === "木盒"));
+    assert.ok(kb.getWorldState(PROJECT, ROUTE, 1, REVISION, 2).entries.some(entry => entry.location === "木盒"));
+  }
+});
+
 test("一致性检查不以叙述顺序填充未知故事时点来放行秘密", () => {
   const kb = newService();
   const secret = kb.addEntity({ projectId: PROJECT, type: "secret", name: "家族秘密", routeId: ROUTE, sourceKind: "author_setting", reviewState: "confirmed" });
