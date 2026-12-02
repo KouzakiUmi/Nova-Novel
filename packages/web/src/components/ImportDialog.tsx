@@ -25,6 +25,7 @@ interface BatchJob {
   batches: (ManuscriptBatch & { key: string })[];
   next: number;
   remainder: string;
+  remainderSource: ManuscriptFileResult | null;
 }
 const ABNORMAL_WORDS = 20_000;
 
@@ -32,6 +33,8 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [fileSource, setFileSource] = useState<ManuscriptFileResult | null>(null);
+  const [useFileHeadings, setUseFileHeadings] = useState(true);
+  const [articleRequested, setArticleRequested] = useState(false);
   const [encoding, setEncoding] = useState<ManuscriptEncoding>("auto");
   const [textFile, setTextFile] = useState<File | null>(null);
   const suggestedTitle = useRef("");
@@ -51,6 +54,9 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
   const fileRef = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const pending = busy || working !== null;
+  const fileChapters = useFileHeadings ? fileSource?.chapters : undefined;
+  const singleArticle = articleRequested && !fileSource?.chapters && !target;
+  const abnormalLimit = singleArticle ? Infinity : ABNORMAL_WORDS;
   const sizeCache = useMemo(() => new WeakMap<ImportedChapterDraft["scenes"], number>(), []);
   const sizes = useMemo(() => preview?.chapters.map(({ scenes }) => {
     const cached = sizeCache.get(scenes);
@@ -59,7 +65,7 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
     sizeCache.set(scenes, words);
     return words;
   }) ?? [], [preview, sizeCache]);
-  const firstAbnormal = sizes.findIndex(n => n > ABNORMAL_WORDS);
+  const firstAbnormal = sizes.findIndex(n => n > abnormalLimit);
 
   async function perform(kind: NonNullable<typeof working>, fn: () => Promise<unknown>) {
     if (lock.current || busy) return;
@@ -90,7 +96,7 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
       try {
         setEncoding(choice); setTextFile(isTextFile(file.name) ? file : null);
         const source = await readManuscriptFile(file, choice);
-        setFileSource({ ...source, scope: file.name + " · " + source.scope }); setText(source.text);
+        setFileSource({ ...source, scope: file.name + " · " + source.scope }); setText(source.text); setUseFileHeadings(true);
         if (!title || title === suggestedTitle.current) {
           suggestedTitle.current = file.name.replace(/\.[^.]+$/, "") || file.name;
           setTitle(suggestedTitle.current);
@@ -104,7 +110,15 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
 
   function analyze() {
     void perform("analyze", async () => {
-      let chapters = fileSource?.chapters ?? parseManuscript(text).chapters;
+      if (singleArticle) {
+        if (text.length > 4_000_000) throw new Error("一场最多可保存 400 万字符。请关闭单篇模式以分场，或缩短原稿。");
+        const chapter = { title: title.trim() || "单篇文章", scenes: [{ title: "正文", body: text }] };
+        if (new Blob([JSON.stringify(chapter)]).size > 20 * 1024 * 1024 - 2048) throw new Error("单篇正文超出一次导入的 20 MiB 限额。请关闭单篇模式以分场。");
+        setPlan(null);
+        setPreview(summarizeManuscript([chapter], false, fileSource?.warnings));
+        return;
+      }
+      let chapters = fileChapters ?? parseManuscript(text).chapters;
       let proposal: IngestPlan | null = null;
       const warnings = [...(fileSource?.warnings ?? [])];
       let aiSplit = false;
@@ -119,7 +133,7 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
           } });
           proposal = result.plan;
           warnings.push(...result.warnings);
-          if (proposal?.chapterPattern && !fileSource?.chapters) {
+          if (proposal?.chapterPattern && !fileChapters) {
             const revised = sliceByChapterPattern(text, proposal.chapterPattern);
             if (revised) { chapters = revised; aiSplit = true; }
           }
@@ -155,17 +169,22 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
       setJob(cursor);
     }
     setJob(null); setPreview(null); setPlan(null); setText(cursor.remainder); setConfirmDiscard(false);
-    setFileSource(null); setTextFile(null);
+    setFileSource(cursor.remainderSource); setTextFile(null);
     if (cursor.intent === "prefix") return;
     setComplete(true);
     if (cursor.intent === "extract" && current) await extract(current);
   }
 
-  function start(chapters: ImportedChapterDraft[], intent: ImportIntent, remainder = "") {
+  function start(chapters: ImportedChapterDraft[], intent: ImportIntent, remainingChapters: ImportedChapterDraft[] = []) {
     void perform("import", async () => {
-      const batches = planImportBatches(flattenImportChapters(chapters)).map(batch => ({ ...batch, key: crypto.randomUUID() }));
+      // 作者选择单篇后保留同一个场景；单场与 HTTP 上限已在预览前检查。
+      const planned = singleArticle ? [{ chapters, continueLastChapter: false, sceneCount: 1 }] : planImportBatches(flattenImportChapters(chapters));
+      const batches = planned.map(batch => ({ ...batch, key: crypto.randomUUID() }));
       if (!batches.length) throw new Error("没有可入库的场景。");
-      await persist({ intent, batches, next: 0, remainder });
+      const remainder = manuscriptAsText(remainingChapters);
+      const remainderSource = remainingChapters.length && fileChapters && fileSource
+        ? { ...fileSource, text: remainder, chapters: remainingChapters } : null;
+      await persist({ intent, batches, next: 0, remainder, remainderSource });
     });
   }
 
@@ -174,8 +193,8 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
   }
 
   const options = [...(plan?.options ?? [])];
-  if (!options.some(o => !o.extract)) options.unshift({ id: "local", title: "仅分章入库", detail: "保存章节与正文，之后可直接打开作品分析。", extract: false, estimatedCalls: 0, steps: [] });
-  if (!options.some(o => o.extract)) options.push({ id: "extract", title: "分章并提取知识", detail: "保存后逐场提取人物、设定与事件。", extract: true, estimatedCalls: preview?.sceneCount ?? 0, steps: [] });
+  if (!options.some(o => !o.extract)) options.unshift({ id: "local", title: singleArticle ? "保存单篇文章" : "仅分章入库", detail: "保存章节与正文，之后可直接打开作品分析。", extract: false, estimatedCalls: 0, steps: [] });
+  if (!options.some(o => o.extract)) options.push({ id: "extract", title: singleArticle ? "保存并提取知识" : "分章并提取知识", detail: "保存后逐场提取人物、设定与事件。", extract: true, estimatedCalls: preview?.sceneCount ?? 0, steps: [] });
   const sourceMode = !complete && !job && !preview;
   return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) requestClose(); }}>
     <section ref={dialog} className="new-project-dialog import-dialog" role="dialog" aria-modal="true" aria-label="导入已有小说">
@@ -200,15 +219,19 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
             {(Object.keys(encodingLabels) as ManuscriptEncoding[]).map(value => <option value={value} key={value}>{encodingLabels[value]}</option>)}
           </select></label>}
           {fileSource && <p className="panel-description" role="status">{fileSource.scope} {fileSource.warnings.join(" ")}</p>}</>}
+        {fileSource?.chapters && <label className="field-label">分章依据<select value={useFileHeadings ? "file" : "text"} disabled={pending} onChange={e => setUseFileHeadings(e.target.value === "file")}>
+          <option value="file">沿用文件中的章节与场景</option><option value="text">按下方文本重新识别标题</option>
+        </select><small>直接修改下方文字后，将按修改过的文本重新分章。</small></label>}
         <label className="field-label">{target ? "尚未入库的余稿" : "小说全文"}<textarea rows={8} value={text} disabled={pending} onChange={e => { setText(e.target.value); setFileSource(null); setTextFile(null); }} placeholder="粘贴正文，先在本机预览章节。每次可解析 600 万字符。" /></label>
-        <label className={"import-ai-option" + (!aiReady ? " disabled" : "")}><input type="checkbox" checked={useAi && aiReady} disabled={!aiReady || pending} onChange={e => setUseAi(e.target.checked)} /><Sparkles size={15} /><span><strong>{fileSource?.chapters ? "AI 建议处理方案" : "AI 协助分章"}</strong><small>{aiReady ? (fileSource?.chapters ? "保留文件章节结构，发送目录和少量正文摘录，让模型建议后续处理方式。" : "发送目录与开头、中段和结尾的摘录，由模型建议标题识别规则。") : "接入模型后可用，当前在本机读取章节。"}</small></span></label>
-        <div className="continue-actions"><button className="button primary" disabled={pending || !text.trim()} onClick={analyze}>{pending ? <LoaderCircle size={15} className="spin" /> : <ArrowRight size={15} />}{target ? "继续分析剩余文本" : "分析并预览分章"}</button>
+        {!target && !fileSource?.chapters && <label className="import-ai-option"><input type="checkbox" checked={articleRequested} disabled={pending} onChange={e => setArticleRequested(e.target.checked)} /><span><strong>保留为单篇文章</strong><small>按一章一场保留全部原文，包括标题、目录与分隔线。单篇最多 400 万字符。</small></span></label>}
+        {!singleArticle && <label className={"import-ai-option" + (!aiReady ? " disabled" : "")}><input type="checkbox" checked={useAi && aiReady} disabled={!aiReady || pending} onChange={e => setUseAi(e.target.checked)} /><Sparkles size={15} /><span><strong>{fileChapters ? "AI 建议处理方案" : "AI 协助分章"}</strong><small>{aiReady ? (fileChapters ? "保留文件章节结构，发送目录和少量正文摘录，让模型建议后续处理方式。" : "发送目录与开头、中段和结尾的摘录，由模型建议标题识别规则。") : "接入模型后可用，当前在本机读取章节。"}</small></span></label>}
+        <div className="continue-actions"><button className="button primary" disabled={pending || !text.trim()} onClick={analyze}>{pending ? <LoaderCircle size={15} className="spin" /> : <ArrowRight size={15} />}{target ? "继续分析剩余文本" : singleArticle ? "预览单篇文章" : "分析并预览分章"}</button>
           {target && <button className="button secondary" disabled={pending || !text.trim()} onClick={() => start([{ title: "未分章正文", scenes: [{ title: "第一场", body: text }] }], "all")}>剩余作为一章入库</button>}</div>
       </div> : preview && <div className="new-project-body import-preview">
         {plan?.analysis && <p className="ingest-analysis">{plan.analysis}</p>}
         {preview.warnings.map(warning => <p className="inline-note" key={warning}>{warning}</p>)}
         {firstAbnormal >= 0 && <p className="inline-note"><CircleAlert size={14} />第 {firstAbnormal + 1} 章超过 2 万字，可能有标题尚未识别。可修订原文后重新分章。</p>}
-        <ImportPreview preview={preview} sizes={sizes} abnormalLimit={ABNORMAL_WORDS} fileStructure={!!fileSource?.chapters} onRename={rename} />
+        <ImportPreview preview={preview} sizes={sizes} abnormalLimit={abnormalLimit} splitLabel={singleArticle ? "保留文章原文" : fileChapters ? "文件章节结构" : preview.aiUsed ? "AI 协助分章" : "本地规则分章"} onRename={rename} />
         <div className="ingest-options" role="group" aria-label="选择处理方案">
           {options.map((option, index) => <button key={option.id + index} className="ingest-option" disabled={pending || (option.extract && !aiReady)} onClick={() => start(preview.chapters, option.extract ? "extract" : "all")}>
             <strong>{option.title}</strong><small>{option.detail}</small>
@@ -216,7 +239,7 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
           </button>)}
         </div>
         <div className="continue-actions"><button className="text-button" disabled={pending} onClick={() => { setPreview(null); setPlan(null); }}>返回修改原文</button>
-          {firstAbnormal > 0 && <button className="button secondary" disabled={pending} onClick={() => start(preview.chapters.slice(0, firstAbnormal), "prefix", manuscriptAsText(preview.chapters.slice(firstAbnormal)))}>先落盘 {firstAbnormal} 章，剩余继续分</button>}</div>
+          {firstAbnormal > 0 && <button className="button secondary" disabled={pending} onClick={() => start(preview.chapters.slice(0, firstAbnormal), "prefix", preview.chapters.slice(firstAbnormal))}>先落盘 {firstAbnormal} 章，剩余继续分</button>}</div>
       </div>}
       {error && <p role="alert" className="inline-note error">{error}</p>}
       {confirmDiscard && <div className="inline-note error" role="alert">退出会放弃当前未确认的批次与余稿。已经写入作品的章节会保留。

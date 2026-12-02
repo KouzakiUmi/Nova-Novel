@@ -21,12 +21,12 @@ function SceneList({ chapter }: { chapter: ImportedChapterDraft }) {
   </details>;
 }
 
-export function ImportPreview({ preview, sizes, abnormalLimit, fileStructure, onRename }: { preview: ManuscriptPreview; sizes: number[]; abnormalLimit: number; fileStructure: boolean; onRename: (index: number, title: string) => void }) {
+export function ImportPreview({ preview, sizes, abnormalLimit, splitLabel, onRename }: { preview: ManuscriptPreview; sizes: number[]; abnormalLimit: number; splitLabel: string; onRename: (index: number, title: string) => void }) {
   const [requested, setPage] = useState(0);
   const count = Math.ceil(preview.chapterCount / 20);
   const page = Math.min(requested, Math.max(0, count - 1));
   return <>
-    <div className="import-preview-summary"><strong>{preview.chapterCount} 章 · {preview.sceneCount} 场 · {preview.wordCount.toLocaleString("zh-CN")} 字</strong><span className="badge">{fileStructure ? "文件章节结构" : preview.aiUsed ? "AI 协助分章" : "本地规则分章"}</span></div>
+    <div className="import-preview-summary"><strong>{preview.chapterCount} 章 · {preview.sceneCount} 场 · {preview.wordCount.toLocaleString("zh-CN")} 字</strong><span className="badge">{splitLabel}</span></div>
     <ul className="import-chapter-list">{preview.chapters.slice(page * 20, (page + 1) * 20).map((chapter, i) => {
       const index = page * 20 + i;
       const words = sizes[index] ?? 0;
