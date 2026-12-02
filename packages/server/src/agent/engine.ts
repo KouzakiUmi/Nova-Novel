@@ -104,7 +104,13 @@ export class EmbeddedAgentHost implements PiHost {
       const manager = SessionManager.create(cwd, sessionDir);
       sessionId = manager.getSessionId();
       const requestRuntime = runtimeWithProxy(runtime, requestOptions(this.settings.providerForModel(model.provider), model.api));
-      const { session } = await createAgentSession({ cwd, agentDir: this.settings.agentDir, model, thinkingLevel: route.thinkingLevel, modelRuntime: requestRuntime, resourceLoader: novelResourceLoader(), noTools: "builtin", tools: ["novel_*"], customTools: tools, sessionManager: manager, settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 1 } }) });
+      const { session } = await createAgentSession({
+        cwd, agentDir: this.settings.agentDir, model, thinkingLevel: route.thinkingLevel,
+        modelRuntime: requestRuntime, resourceLoader: novelResourceLoader(),
+        noTools: "builtin", tools: tools.map(tool => tool.name), excludeTools: ["mcp__*"],
+        customTools: tools, sessionManager: manager,
+        settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 1 } }),
+      });
       run.session = session;
       if (run.cancelled) return partial("cancelled", "作者已取消生成，可重新发起任务", "");
       let settled = false;
@@ -178,7 +184,10 @@ export class EmbeddedAgentHost implements PiHost {
       const options = requestOptions(this.settings.providerForModel(model.provider), model.api);
       return await planManuscriptIngest(digest, {
         complete: async (prompt) => {
-          const response = await runtime.completeSimple(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }, { signal: controller.signal, maxTokens: 4096, sessionId: randomUUID(), ...options });
+          const response = await runtime.completeSimple(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }, {
+            signal: controller.signal, maxTokens: Math.min(4096, model.maxTokens), sessionId: randomUUID(),
+            ...(route.thinkingLevel === "off" ? {} : { reasoning: route.thinkingLevel }), ...options,
+          });
           if (["error", "aborted"].includes(response.stopReason)) throw new Error("ingest plan failed");
           return response.content.filter(block => block.type === "text").map(block => block.text).join("");
         },

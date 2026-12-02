@@ -171,19 +171,28 @@ test("Pi adds the OpenCode session header for direct requests", async () => {
   } finally { await f.close(); }
 });
 
-test("connection test passes a session ID to Pi", async () => {
+test("direct requests get independent session IDs and ingest honors the guide model limits", async () => {
   const f = await fixture();
   try {
     await f.configure();
+    assert.equal((await f.call("/api/agent/providers/local-test", "PATCH", { models: [{ id: "writer", reasoning: true, maxTokens: 1024 }] })).status, 200);
+    assert.equal((await f.call("/api/agent/routes", "PUT", { routes: [{ kind: "guide", provider: "local-test", modelId: "writer", thinkingLevel: "off" }] })).status, 200);
     const runtime = f.host.settings.runtime;
     const complete = runtime.completeSimple.bind(runtime);
-    let sessionId: string | undefined;
+    const calls: NonNullable<Parameters<typeof complete>[2]>[] = [];
     runtime.completeSimple = ((model, context, options) => {
-      sessionId = options?.sessionId;
+      calls.push(options ?? {});
       return complete(model, context, options);
     }) as typeof runtime.completeSimple;
     assert.equal((await f.host.testProvider("local-test")).ok, true);
-    assert.match(sessionId ?? "", /^[0-9a-f-]{36}$/);
+    f.setAnswer('{"analysis":"分章清楚"}');
+    const plan = await f.host.planIngest({ chapterCount: 1, sceneCount: 1, wordCount: 2, titles: ["第一章"], head: "开头", middle: "", tail: "", opening: "开头" });
+    assert.equal(plan?.analysis, "分章清楚");
+    assert.equal(calls.length, 2);
+    for (const call of calls) assert.match(call.sessionId ?? "", /^[0-9a-f-]{36}$/);
+    assert.notEqual(calls[0]!.sessionId, calls[1]!.sessionId);
+    assert.equal(calls[1]!.reasoning, "low");
+    assert.equal(calls[1]!.maxTokens, 1024);
   } finally { await f.close(); }
 });
 
@@ -304,7 +313,7 @@ test("embedded SSE full turn declares only novel tools and persists independent 
     assert.equal(sessions.length, 2);
     const progress = await f.call("/api/generate/progress?key=test-scene");
     assert.equal(progress.value.state, "succeeded"); assert.equal(progress.value.text, "门外传来了脚步声。");
-    assert.equal(f.host.getConnection().mode, "embedded"); assert.equal(f.host.getConnection().version, "1.4.0");
+    assert.equal(f.host.getConnection().mode, "embedded"); assert.equal(f.host.getConnection().version, "1.7.0");
   } finally { await f.close(); }
 });
 

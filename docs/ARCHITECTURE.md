@@ -4,7 +4,7 @@
 >
 > v1.1 设计基线。本文描述拟建架构与正式设计契约，不表示服务或 Agent 已经运行；具体依赖版本在实施阶段锁定。
 >
-> 默认 Agent 内核为进程内 Pi SDK，锁定 `@earendil-works/pi-coding-agent` **1.4.0**。Provider、路由、提示、工具与 HTTP 契约统一见[内置 Agent 引擎](<AGENT-ENGINE.md>)。
+> 默认 Agent 内核为进程内 Pi SDK，锁定 `@earendil-works/pi-coding-agent` **1.7.0**。Provider、路由、提示、工具与 HTTP 契约统一见[内置 Agent 引擎](<AGENT-ENGINE.md>)。
 
 ## 1. 目标与职责切分
 
@@ -41,7 +41,7 @@
             每任务独立会话 JSONL
 ```
 
-UI 与服务同机、默认回环访问。React Flow 只承担画布交互，执行层见[工作流设计](<CANVAS-WORKFLOW.md>)。Pi 的隔离选项见[官方容器化文档](<https://github.com/earendil-works/pi/blob/v1.4.0/packages/coding-agent/docs/containerization.md>)；操作系统隔离属于独立部署能力，与业务审批分开展示。
+UI 与服务同机、默认回环访问。React Flow 只承担画布交互，执行层见[工作流设计](<CANVAS-WORKFLOW.md>)。Pi 的隔离选项见[官方容器化文档](<https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/containerization.md>)；操作系统隔离属于独立部署能力，与业务审批分开展示。
 
 ## 3. 权威数据与派生数据
 
@@ -210,7 +210,7 @@ FTS 是派生数据，不因和权威表位于同一 SQLite 库就成为事实�
 
 ### 6.7 Pi 会话与任务边界
 
-- 默认使用 Pi SDK 1.4.0 的进程内会话。卡片生成、组合试演与语言推敲使用中文小说任务模板，每任务新建会话。
+- 默认使用 Pi SDK 1.7.0 的进程内会话。卡片生成、组合试演与语言推敲使用中文小说任务模板，每任务新建会话。
 - 每次生成绑定作品、分支、路线、知识边界与第 6.5 节的冻结标识。语义上下文边界变化（切换路线、`knowledge_version` 改变、选定计划变更导致可见集合改变）时**重建 Pi session**，沿用第 8 章的 session 规则，不靠追加 prompt 消毒。
 - 候选产物、未采用方案与旧批次不进入后续正文的上下文。
 
@@ -256,7 +256,7 @@ SSE：`GET /events?task_id&cursor=`，按每个任务单调递增的 `seq` 重�
 
 取消整项先冻结新输入和下游调度，对任务独立会话调用 `session.abort()`；排队或尚未建立会话的任务登记取消意图，不发送提示。部分文本作为 partial 产物归档，任务进入 cancelled 或 interrupted。进度通过 `GET /api/generate/progress?key=` 查询，取消兼容任务 ID 与幂等键两种入口。
 
-## 8. 内置 Pi SDK 引擎（v1.4.0）
+## 8. 内置 Pi SDK 引擎（v1.7.0）
 
 完整契约见[内置 Agent 引擎](<AGENT-ENGINE.md>)。实现位于 `packages/server/src/agent/`，模型与会话均使用应用数据目录，不依赖外部 CLI 或用户全局 Pi 配置。
 
@@ -266,7 +266,7 @@ Provider 配置原子写入 `<data>/agent/settings.json`，生成 `models.json` 
 
 ### 8.2 提示与只读工具
 
-自建 ResourceLoader 不发现扩展、技能、模板或上下文文件，系统提示为中文小说协作提示。使用 `noTools: "builtin"` 与 `tools: ["novel_*"]`，只声明 novel_search、novel_get_scene、novel_list_elements、novel_get_element、novel_world_state。所有资料绑定任务冻结的作品、分支、修订、路线、故事顺序及视角。工具数据在模型调用前捕获；人物秘密与未来证据受知识边界过滤。
+自建 ResourceLoader 不发现扩展、技能、模板或上下文文件，系统提示为中文小说协作提示。每次创建会话时，将冻结后的 9 个只读工具逐名传给 SDK，同时设置 `noTools: "builtin"` 和 `excludeTools: ["mcp__*"]`。工具覆盖检索、场景、大纲、元素、世界状态和工作流。所有资料绑定任务冻结的作品、分支、修订、路线、故事顺序及视角。工具数据在模型调用前捕获；人物秘密与未来证据受知识边界过滤。
 
 ### 8.3 执行、产物与会话
 

@@ -21,7 +21,20 @@ export function builtinProviderPresets(): BuiltinProviderPreset[] {
     if (!baseUrl || models.length === 0) return [];
     const api = PREFERRED_APIS[provider.id] ?? apis.find(candidate => models.some(model => model.api === candidate));
     if (!api) return [];
-    return [{ providerId: provider.id, name: provider.name, baseUrl, api, oauth: Boolean(provider.auth.oauth), ...providerEnvironmentMetadata(provider.id, Boolean(provider.auth.apiKey)), source: "pi" as const, models: models.map(model => ({ id: model.id, ...(model.name !== model.id ? { name: model.name } : {}), reasoning: model.reasoning, contextWindow: model.contextWindow, maxTokens: Math.min(model.maxTokens, model.contextWindow), input: [...model.input], ...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}) })) }];
+    const catalogModels = models.map(model => {
+      const thinkingLevelMap: Partial<Record<ThinkingLevel, string | null>> = {};
+      for (const level of THINKING_LEVELS) {
+        const mapping = model.thinkingLevelMap?.[level];
+        if (mapping !== undefined) thinkingLevelMap[level] = mapping;
+      }
+      return {
+        id: model.id, ...(model.name !== model.id ? { name: model.name } : {}),
+        reasoning: model.reasoning, contextWindow: model.contextWindow,
+        maxTokens: Math.min(model.maxTokens, model.contextWindow), input: [...model.input],
+        ...(model.thinkingLevelMap ? { thinkingLevelMap } : {}),
+      };
+    });
+    return [{ providerId: provider.id, name: provider.name, baseUrl, api, oauth: Boolean(provider.auth.oauth), ...providerEnvironmentMetadata(provider.id, Boolean(provider.auth.apiKey)), source: "pi" as const, models: catalogModels }];
   });
   for (const extra of extraProviderPresets()) {
     const existing = presets.find(preset => preset.providerId === extra.providerId);

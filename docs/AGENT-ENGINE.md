@@ -4,7 +4,7 @@
 
 ## 1. 目标
 
-- Pi 作为 npm 依赖 `@earendil-works/pi-coding-agent@1.4.0` 在服务进程内运行（SDK `createAgentSession`），不查找、不启动用户机器上的 `pi` 命令，也不读取 `~/.pi`。
+- Pi 作为 npm 依赖 `@earendil-works/pi-coding-agent@1.7.0` 与 `@earendil-works/pi-ai@1.7.0` 在服务进程内运行（SDK `createAgentSession`），不查找、不启动用户机器上的 `pi` 命令，也不读取 `~/.pi`。
 - 模型、鉴权、会话全部放在应用自己的数据目录。打包成 Windows 应用后，安装即用。
 - Pi 按写小说改造：使用小说专用系统提示，禁用全部内置编码工具（read/bash/edit/write/grep/find/ls），只开放与任务绑定的只读小说资料工具。每个生成任务使用独立会话。
 - 用户在“设置 › 模型与服务”里添加 OpenAI / Anthropic / Google 兼容的 provider，再为每类任务选择模型和思考强度。
@@ -94,7 +94,8 @@ Pi 目录给出 provider/model 元数据，Nova 另为每个可单 API Key 使�
 
 ## 5. 会话与执行
 
-- 每次生成都用 `createAgentSession` 新建会话：`resourceLoader` 为应用自建（无扩展、技能、提示模板、上下文文件），系统提示为小说专用提示；`noTools: "builtin"` 加 `tools: ["novel_*"]` 与 `customTools`（只读小说工具）。SDK 1.4.0 的 `noTools: "all"` 同时禁用自定义工具，因此使用显式小说工具白名单；`SettingsManager.inMemory`，关闭压缩，自动重试最多 1 次；会话文件写入 `<data>/agent/sessions/<projectId>/`。
+- 每次生成都用 `createAgentSession` 新建会话。应用自己的 `ResourceLoader` 只提供小说系统提示，`customTools` 提供任务冻结的 9 个只读工具。会话把同一批工具逐名传给 `tools`，设置 `noTools: "builtin"` 和 `excludeTools: ["mcp__*"]`。`SettingsManager.inMemory` 关闭压缩，自动重试最多一次。会话文件写入 `<data>/agent/sessions/<projectId>/`。[Pi 1.7.0 SDK 契约](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/sdk.md)
+- 导入规划走 `guide` 路由，向 `completeSimple` 传入钳制后的思考档位，输出预算取模型输出上限与 4096 的较小值。连接测试和导入规划各次请求独立生成 `sessionId`。
 - 任务结束、失败或取消后释放会话（`dispose`）。会话 ID 记入生成结果。
 - 运行中持续累计 `text_delta`，供 `/api/generate/progress` 查询；取消时调用 `session.abort()`，已收到的文本保留为 `partial`。
 - 收到 `agent_settled` 后，再核对终止原因（aborted/length/error）、工具错误和必需产物，才把任务记为成功。
