@@ -21,8 +21,8 @@ export function DistributionChart({ title, scope, unit, columns, color, onSelect
 }) {
   const svg = useRef<SVGSVGElement>(null);
   const highest = Math.max(1, ...columns.map(column => column.value));
-  const magnitude = 10 ** Math.floor(Math.log10(highest));
-  const step = Math.max(1, Math.ceil(highest / (4 * magnitude / 10)) * magnitude / 10);
+  const tickUnit = Math.max(1, 10 ** (Math.floor(Math.log10(highest)) - 1));
+  const step = Math.ceil(highest / (4 * tickUnit)) * tickUnit;
   const max = step * 4;
   const left = 88, right = 772, baseline = 228, height = 142;
   const width = (right - left) / Math.max(1, columns.length);
@@ -44,7 +44,7 @@ export function DistributionChart({ title, scope, unit, columns, color, onSelect
         {[0, 1, 2, 3, 4].map(level => {
           const y = baseline - height * level / 4;
           return <g key={level}><line x1={left} x2={right} y1={y} y2={y} stroke="#dedfd6" />
-            <text x={left - 10} y={y + 4} textAnchor="end">{(step * level).toLocaleString("zh-CN", {maximumFractionDigits: 1})}</text></g>;
+            <text x={left - 10} y={y + 4} textAnchor="end">{(step * level).toLocaleString("zh-CN")}</text></g>;
         })}
         {columns.map((column, index) => {
           const x = left + width * index, h = column.value / max * height;

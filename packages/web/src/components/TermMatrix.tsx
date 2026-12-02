@@ -22,6 +22,7 @@ export function TermMatrix({ scope, scenes, suggestions, onOpenScene }: {
   }, [terms, scenes]);
   const pair = result?.pairs.find(p => p.left === Math.min(cell[0]!, cell[1]!) && p.right === Math.max(cell[0]!, cell[1]!));
   const byPair = new Map(result?.pairs.map(p => [p.left + "," + p.right, p]));
+  const maxCount = Math.max(1, ...(result?.pairs.map(p => p.count) ?? []));
   function exportCsv() {
     if (!result) return;
     const escape = (value: string) => '"' + (/^[=+\-@\t\r]/.test(value) ? "'" : "") + value.replaceAll('"','""') + '"';
@@ -47,17 +48,16 @@ export function TermMatrix({ scope, scenes, suggestions, onOpenScene }: {
       <div className="matrix-scroll"><table aria-label="词语共现矩阵"><thead><tr><th>同段数</th>{result.terms.map(term => <th key={term} scope="col">{term}</th>)}</tr></thead>
         <tbody>{result.terms.map((term, row) => <tr key={term}><th scope="row">{term}</th>{result.terms.map((other, col) => {
           const item = byPair.get(Math.min(row,col) + "," + Math.max(row,col))!;
-          const diagonal = byPair.get(row + "," + row)!.count;
           return <td key={other}><button aria-label={term + "与" + other + "：" + item.count + "段"}
             aria-pressed={cell[0] === row && cell[1] === col} onClick={() => setCell([row, col])}
-            style={{backgroundColor: "rgba(56,115,95," + (item.count ? .12 + .37 * item.count / diagonal : .025) + ")"}}>{item.count}</button></td>;
+            style={{backgroundColor: "rgba(56,115,95," + (item.count ? .12 + .37 * item.count / maxCount : .025) + ")"}}>{item.count}</button></td>;
         })}</tr>)}</tbody></table></div>
       <button className="text-button" onClick={exportCsv}>导出矩阵数据 CSV</button>
       {pair && <div className="matrix-evidence"><h3>{result.terms[pair.left]}{pair.right === pair.left ? "" : " × " + result.terms[pair.right]} · {pair.count} 段</h3>
         {!pair.count && <p>所选范围内没有找到这样的段落。</p>}
         {pair.count > 5 && <p>按章序列出前 5 段，可缩小章节范围查看后文。</p>}
-        {pair.examples.map(hit => <button className="source-row" key={hit.blockId} onClick={() => onOpenScene(hit.sceneId, hit)}>
-          <strong>第 {hit.chapter} 章 · {hit.title}</strong><q>{hit.quote}</q><span>查看原文 ↗</span>
+        {pair.examples.map(hit => <button className="source-row" key={hit.blockId + ":" + hit.paragraphInBlock} onClick={() => onOpenScene(hit.sceneId, hit)}>
+          <strong>第 {hit.chapter} 章 · {hit.title} · 第 {hit.paragraph} 段</strong><q>{hit.quote}</q><span>查看原文 ↗</span>
         </button>)}</div>}
     </>}
   </section>;
