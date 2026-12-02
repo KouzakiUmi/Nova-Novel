@@ -303,16 +303,16 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     if (path === "/api/import" && method === "POST") {
       if (!Array.isArray(input.chapters)) throw new DomainError(400, "INVALID_INPUT", "chapters 必须是数组；全文分章请在客户端本地预处理后分批提交");
       const chapters = parseImportChapters(input.chapters);
-      const imported = store.importProject({ ...(typeof input.title === "string" ? { title: input.title } : {}), ...(typeof input.premise === "string" ? { premise: input.premise } : {}), chapters });
+      const imported = store.importProject({ ...(typeof input.title === "string" ? { title: input.title } : {}), ...(typeof input.premise === "string" ? { premise: input.premise } : {}), ...(input.idempotencyKey !== undefined ? { idempotencyKey: requiredString(input.idempotencyKey, "idempotencyKey", 200) } : {}), chapters });
       indexRevision(imported.project.projectId, imported.revision.revisionId);
-      json(response, 201, { ...imported, snapshot: snapshot(imported.project.projectId) }); return;
+      json(response, 201, input.includeSnapshot === false ? imported : { ...imported, snapshot: snapshot(imported.project.projectId) }); return;
     }
     if (path === "/api/import/append" && method === "POST") {
       const projectId = requiredString(input.projectId, "projectId");
       const baseRevisionId = requiredString(input.baseRevisionId, "baseRevisionId");
-      const result = store.appendImportedChapters({ projectId, baseRevisionId, chapters: parseImportChapters(input.chapters) });
+      const result = store.appendImportedChapters({ projectId, baseRevisionId, ...(input.idempotencyKey !== undefined ? { idempotencyKey: requiredString(input.idempotencyKey, "idempotencyKey", 200) } : {}), ...(input.continueLastChapter === true ? { continueLastChapter: true } : {}), chapters: parseImportChapters(input.chapters) });
       indexRevision(projectId, result.revision.revisionId);
-      json(response, 201, { ...result, snapshot: snapshot(projectId) }); return;
+      json(response, 201, input.includeSnapshot === false ? result : { ...result, snapshot: snapshot(projectId) }); return;
     }
     if (path === "/api/ingest/plan" && method === "POST") {
       // 预处理后的结构摘要：客户端已完成本地分章，只提交章节结构、字数与抽样摘录，正文不随请求上传。

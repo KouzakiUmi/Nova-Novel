@@ -74,6 +74,7 @@ export class DomainStore {
     db.exec(`
       CREATE TABLE IF NOT EXISTS blobs (blob_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS projects (project_id TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS import_receipts (batch_key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS revisions (revision_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id), branch_id TEXT NOT NULL REFERENCES branches(branch_id) DEFERRABLE INITIALLY DEFERRED, manifest_blob_id TEXT NOT NULL REFERENCES blobs(blob_id), json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS branches (branch_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id), head_revision_id TEXT NOT NULL REFERENCES revisions(revision_id), json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS story_routes (route_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id), json TEXT NOT NULL);
@@ -447,11 +448,28 @@ export class DomainStore {
       return project;
     })();
   }
-  importProject(input: { title?: string; premise?: string; chapters: { title: string; scenes: ImportedScene[] }[] }): { project: Project; revision: Revision } {
+  /** Commit the receipt and manuscript together, including when the client loses the response. */
+  private importBatch<T>(input: { idempotencyKey?: string }, write: () => T): T {
+    const key = input.idempotencyKey;
+    if (key === undefined) return this.db.transaction(write)();
+    requiredString(key, "idempotencyKey", 200);
+    const hash = stableHash(input);
+    return this.db.transaction(() => {
+      const prior = this.db.prepare("SELECT request_hash,json FROM import_receipts WHERE batch_key=?").get(key) as { request_hash: string; json: string } | undefined;
+      if (prior) {
+        if (prior.request_hash !== hash) throw new DomainError(409, "IMPORT_BATCH_CONFLICT", "此批次编号已用于另一份导入内容。");
+        return JSON.parse(prior.json) as T;
+      }
+      const receipt = write();
+      this.db.prepare("INSERT INTO import_receipts(batch_key,request_hash,json) VALUES(?,?,?)").run(key, hash, JSON.stringify(receipt));
+      return receipt;
+    }).immediate();
+  }
+  importProject(input: { title?: string; premise?: string; idempotencyKey?: string; chapters: { title: string; scenes: ImportedScene[] }[] }): { project: Project; revision: Revision } {
     const totalScenes = Array.isArray(input.chapters) ? input.chapters.reduce((sum, chapter) => sum + chapter.scenes.length, 0) : 0;
     if (!Array.isArray(input.chapters) || input.chapters.length < 1 || totalScenes < 1 || totalScenes > 500) throw new DomainError(400, "INVALID_INPUT", "导入必须包含 1–500 个场景");
     const title = input.title === undefined ? "导入的作品" : requiredString(input.title, "title", 200);
-    return this.db.transaction(() => {
+    return this.importBatch(input, () => {
       const project: Project = { projectId: newId("project"), title, premise: input.premise ?? "", createdAt: now(), updatedAt: now(), activeBranchId: newId("branch"), activeRouteId: newId("route") };
       this.db.prepare("INSERT INTO projects(project_id,json) VALUES(?,?)").run(project.projectId, JSON.stringify(project));
       const route: StoryRoute = { routeId: project.activeRouteId, projectId: project.projectId, name: "主线" };
@@ -473,22 +491,29 @@ export class DomainStore {
       this.createDraft(project.projectId, branch.branchId);
       this.emit("project.imported", { projectId: project.projectId, revisionId: revision.revisionId });
       return { project, revision };
-    })();
+    });
   }
   /** 分批导入的后续批次：在同一作品当前分支头追加章节，CAS 防止与编辑冲突。 */
-  appendImportedChapters(input: { projectId: string; baseRevisionId: string; chapters: { title: string; scenes: ImportedScene[] }[] }): { revision: Revision } {
+  appendImportedChapters(input: { projectId: string; baseRevisionId: string; idempotencyKey?: string; continueLastChapter?: boolean; chapters: { title: string; scenes: ImportedScene[] }[] }): { revision: Revision } {
     const totalScenes = Array.isArray(input.chapters) ? input.chapters.reduce((sum, chapter) => sum + chapter.scenes.length, 0) : 0;
     if (!Array.isArray(input.chapters) || input.chapters.length < 1 || totalScenes < 1 || totalScenes > 500) throw new DomainError(400, "INVALID_INPUT", "追加导入必须包含 1–500 个场景");
-    return this.db.transaction(() => {
+    return this.importBatch(input, () => {
       const branch = this.projectBranch(input.projectId);
       if (branch.headRevisionId !== input.baseRevisionId) this.conflict(branch.branchId);
       const source = this.getManifest(branch.headRevisionId);
       const routeId = this.getProject(input.projectId).activeRouteId;
       const chapters = [...source.chapters];
       const scenes = [...source.scenes];
-      for (const item of input.chapters) {
-        const chapterId = newId("chapter");
-        chapters.push({ chapterId, projectId: input.projectId, title: requiredString(item.title || `第 ${chapters.length + 1} 章`, "章节标题", 200), order: Math.max(0, ...chapters.map(chapter => chapter.order)) + 1 });
+      let tail = chapters.reduce<Chapter | undefined>((last, chapter) => !last || chapter.order > last.order ? chapter : last, undefined);
+      for (const [index, item] of input.chapters.entries()) {
+        const title = requiredString(item.title || `第 ${chapters.length + 1} 章`, "章节标题", 200);
+        if (index === 0 && input.continueLastChapter) {
+          if (tail?.title !== title) throw new DomainError(409, "IMPORT_CHAPTER_CONFLICT", "当前末章与待续接章节不符，请核对导入批次。");
+        } else {
+          tail = { chapterId: newId("chapter"), projectId: input.projectId, title, order: (tail?.order ?? 0) + 1 };
+          chapters.push(tail);
+        }
+        const chapterId = tail.chapterId;
         for (const scene of item.scenes) {
           scenes.push({ sceneId: newId("scene"), projectId: input.projectId, chapterId, title: requiredString(scene.title || `第 ${scenes.length + 1} 场`, "场景标题", 200), summary: scene.summary ?? "", body: scene.body, status: scene.body.trim() ? "writing" : "planned", narrationOrder: scenes.length + 1, routeId, entityIds: [], baseRevisionId: "", updatedAt: now() });
         }
@@ -500,7 +525,7 @@ export class DomainStore {
       if (this.db.prepare("UPDATE branches SET head_revision_id=? WHERE branch_id=? AND project_id=? AND head_revision_id=?").run(revision.revisionId, branch.branchId, input.projectId, input.baseRevisionId).changes !== 1) this.conflict(branch.branchId);
       this.emit("project.imported", { projectId: input.projectId, revisionId: revision.revisionId });
       return { revision };
-    })();
+    });
   }
   duplicateProject(projectId: string): { project: Project; revision: Revision } {
     const source = this.getProject(projectId);
