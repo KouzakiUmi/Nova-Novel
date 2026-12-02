@@ -159,10 +159,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  importProject: (input: { title: string; premise?: string; chapters?: ImportedChapterDraft[] }) =>
-    request<{ project: WorkspaceSnapshot["activeProject"]; revision: Revision; snapshot: WorkspaceSnapshot }>("/api/import", { method: "POST", body: JSON.stringify(input) }),
-  importAppend: (input: { projectId: string; baseRevisionId: string; chapters: ImportedChapterDraft[] }) =>
-    request<{ revision: Revision; snapshot: WorkspaceSnapshot }>("/api/import/append", { method: "POST", body: JSON.stringify(input) }),
+  importProject: <T extends boolean = true>(input: { title: string; premise?: string; chapters?: ImportedChapterDraft[]; idempotencyKey?: string; includeSnapshot?: T }) =>
+    request<{ project: WorkspaceSnapshot["activeProject"]; revision: Revision } & (T extends false ? {} : { snapshot: WorkspaceSnapshot })>("/api/import", { method: "POST", body: JSON.stringify(input) }),
+  importAppend: <T extends boolean = true>(input: { projectId: string; baseRevisionId: string; chapters: ImportedChapterDraft[]; continueLastChapter?: boolean; idempotencyKey?: string; includeSnapshot?: T }) =>
+    request<{ revision: Revision } & (T extends false ? {} : { snapshot: WorkspaceSnapshot })>("/api/import/append", { method: "POST", body: JSON.stringify(input) }),
   ingestPlan: (input: { digest: { chapterCount: number; sceneCount: number; wordCount: number; titles: string[]; head: string; middle: string; tail: string; opening: string }; useAi?: boolean }) =>
     request<{ plan: IngestPlan | null; warnings: string[] }>("/api/ingest/plan", { method: "POST", body: JSON.stringify(input) }),
   ingestScope: (projectId: string, chapterIds?: string[]) =>

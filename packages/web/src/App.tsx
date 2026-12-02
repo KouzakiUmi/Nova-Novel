@@ -584,36 +584,19 @@ export function App() {
           aiReady={snapshot.connection.state === "connected"}
           busy={busy}
           onCancel={() => setImportOpen(false)}
-          onImport={async (input) => {
-            let created: { projectId: string; title: string; headRevisionId: string } | null = null;
-            // 持久化失败（api 抛错）才视为失败；入库成功后的界面刷新失败不重复入库。
-            try {
-              await flushPending();
-              const result = await api.importProject({ title: input.title, premise: "导入已有小说", chapters: input.chapters });
-              created = { projectId: result.project.projectId, title: result.project.title, headRevisionId: result.revision.revisionId };
-            } catch (cause) {
-              notify(cause instanceof Error ? cause.message : "入库失败，请重试", "error");
-              return null;
-            }
-            notify(`已按 ${input.chapters.length} 个章节导入新作品`);
-            void activateProject(created.projectId).then(() => setView("write")).catch(() => undefined);
-            return created;
+          onImport={async input => {
+            await flushPending();
+            const result = await api.importProject({ ...input, premise: "导入已有小说", includeSnapshot: false });
+            return { projectId: result.project.projectId, title: result.project.title, headRevisionId: result.revision.revisionId };
           }}
-          onAppend={async (input) => {
-            let appended: { headRevisionId: string } | null = null;
-            try {
-              const result = await api.importAppend(input);
-              appended = { headRevisionId: result.revision.revisionId };
-            } catch (cause) {
-              notify(cause instanceof Error ? cause.message : "追加失败，请重试", "error");
-              return null;
-            }
-            notify(`已追加 ${input.chapters.length} 个章节`);
-            void refresh(input.projectId).catch(() => undefined);
-            return appended;
+          onAppend={async input => {
+            const result = await api.importAppend({ ...input, includeSnapshot: false });
+            return { headRevisionId: result.revision.revisionId };
           }}
-          onProjectCreated={async (projectId) => { await activateProject(projectId); setView("write"); }}
-          onRefresh={refresh}
+          onOpenProject={async (projectId, destination) => {
+            await activateProject(projectId);
+            setView(destination);
+          }}
         />
       )}
       {guideOpen && <GuidedOutlineDialog projectId={snapshot.activeProject.projectId} {...(snapshot.guide ? { session: snapshot.guide } : {})} aiReady={snapshot.connection.state === "connected"} onChanged={async () => { await refresh(); }} onClose={() => setGuideOpen(false)} onOpenSettings={() => { setGuideOpen(false); setView("settings"); }} />}
