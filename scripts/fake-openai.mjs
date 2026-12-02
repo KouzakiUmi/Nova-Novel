@@ -35,7 +35,7 @@ function reply(body) {
       chapterPattern: "^第\\d+章",
       options: [
         { id: "fast", title: "仅分章入库", detail: "只整理章节正文，不额外调用模型。", steps: ["本地分章", "确认入库"], estimatedCalls: 0, extract: false },
-        { id: "standard", title: "分章 + 知识提取", detail: "逐场提取人物/设定、人物关系与状态事件，统一审阅后入库。", steps: ["分章", "逐场提取", "统一审阅"], estimatedCalls: 2, recommended: true, extract: true },
+        { id: "standard", title: "分章 + 知识提取", detail: "逐场提取人物、关系和状态事件，作者核对原句后勾选入账。", steps: ["分章", "逐场提取", "核对原句并勾选"], estimatedCalls: 2, recommended: true, extract: true },
       ],
     });
   }

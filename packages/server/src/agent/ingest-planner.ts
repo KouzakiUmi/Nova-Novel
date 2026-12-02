@@ -14,7 +14,7 @@ function parseJsonObject(text: string): Record<string, unknown> {
 function defaultOptions(sceneCount: number): IngestPlanOption[] {
   return [
     { id: "fast", title: "仅分章入库", detail: "只整理章节与正文，不额外调用模型，之后可在写作页逐场提取。", steps: ["本地按标题分章", "预览确认后创建作品"], estimatedCalls: 0, extract: false },
-    { id: "standard", title: "分章 + 知识提取", detail: "逐场提取人物/设定、人物关系与状态事件，统一审阅后入库，作品打开即有元素账本。", steps: ["本地分章创建作品", "逐场 AI 提取（可暂停续跑）", "统一审阅确认入库"], estimatedCalls: sceneCount, recommended: true, extract: true },
+    { id: "standard", title: "分章 + 知识提取", detail: "逐场提取人物、关系和事件。可在作品分析中核对原句，勾选后加入账本。", steps: ["本地分章创建作品", "逐场 AI 提取（可暂停续跑）", "逐场核对原句并勾选入账"], estimatedCalls: sceneCount, recommended: true, extract: true },
   ];
 }
 
@@ -22,7 +22,7 @@ function promptFor(digest: IngestDigest): string {
   const titles = digest.titles.slice(0, 24).join("、");
   return [
     "你是小说创作应用的导入总控。作者在本地完成了章节切分，现在你只根据结构摘要与抽样文字判断文本特点并给出处理方案。",
-    "程序提供的能力：1) 本地按标题行切片分章（可用你给出的标题正则再切一次，正文不改写）；2) 逐场调用模型提取人物/设定、人物关系与状态事件并附原文证据，可暂停续跑；3) 全部提取后由作者统一审阅入库；4) 只分章入库、不做知识提取也可以。",
+    "程序提供的能力：1) 本地按标题行切片分章（可用你给出的标题正则再切一次，正文不改写）；2) 逐场调用模型提取人物/设定、人物关系与状态事件并附原文证据，可暂停续跑；3) 提取结束或暂停后，作者可逐场核对原句并勾选入账；4) 只分章入库、不做知识提取也可以。",
     "请输出 JSON（不要输出其他文字）：{",
     '  "analysis": "你对文本类型、章节结构、目录/番外/元信息特点的判定（中文 2-4 句）",',
     '  "chapterPattern": "可选。若本地标题规则可能漏判，给出匹配章节标题行的正则（不带斜杠与全局标志，例如 ^第\\\\d+章）；能确定则给，否则留空字符串",',

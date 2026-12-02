@@ -62,7 +62,7 @@ export function NewProjectDialog({ busy, onCancel, onCreate, onOpenImport }: New
         <div className="new-project-body">
           <div className="entry-mode-grid" role="group" aria-label="选择创作起点">
             {entries.map((entry) => <button key={entry.id} className={mode === entry.id ? "active" : ""} disabled={pending} onClick={() => { setMode(entry.id); setError(""); }}><entry.icon size={18} /><span><strong>{entry.title}</strong><small>{entry.detail}</small></span></button>)}
-            <button disabled={pending} onClick={onOpenImport}><FileUp size={18} /><span><strong>导入已有小说</strong><small>整本 Markdown/TXT 按章节入库，可用 AI 协助分章</small></span></button>
+            <button disabled={pending} onClick={onOpenImport}><FileUp size={18} /><span><strong>导入已有小说</strong><small>打开 TXT、Markdown、Word 或 EPUB，预览章节后读稿分析</small></span></button>
           </div>
           <label className="field-label">作品名（可先使用默认名）<input autoFocus data-autofocus value={title} disabled={pending} onChange={(event) => setTitle(event.target.value)} placeholder="未命名作品" maxLength={200} /></label>
           {mode === "idea" && <label className="field-label">你的点子<textarea value={premise} disabled={pending} onChange={(event) => setPremise(event.target.value)} rows={4} placeholder="一句话、一个人物，或者一个画面……" /></label>}
