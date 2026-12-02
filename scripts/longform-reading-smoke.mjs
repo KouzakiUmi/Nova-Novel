@@ -1,23 +1,11 @@
 // 先构建 shared/server/web，然后运行 node scripts/longform-reading-smoke.mjs。
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { randomUUID } from "node:crypto";
 import { DomainStore } from "../packages/server/dist/store.js";
 import { SqliteKnowledgeService } from "../packages/server/dist/knowledge/index.js";
+import { withNovelBrowser } from "./isolated-chromium.mjs";
 
-const browserPath = [process.env.NOVA_BROWSER, "C:/Program Files/Google/Chrome/Application/chrome.exe",
-  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/usr/bin/chromium"].find(path => path && existsSync(path));
-assert.ok(browserPath, "请通过 NOVA_BROWSER 指定本机 Chromium");
 const Database = createRequire(new URL("../packages/server/package.json", import.meta.url))("better-sqlite3");
-const dir = await mkdtemp(join(tmpdir(), "nova-longform-reading-"));
-const databasePath = join(dir, "novel.sqlite");
 const anchor = "沿岸的人把柳风的银扣收在窗台下面。";
 const later = "三枚红印已经暴露了密信。";
 const scenes = [
@@ -25,10 +13,8 @@ const scenes = [
   { title: "重逢", body: ["渡口下起了雨。", "故人把小柳的行李寄放在茶铺。", ...Array.from({ length: 35 }, (_, i) => `远山的雾气未散，石阶上留下第 ${i + 1} 道湿痕。`)].join("\n\n") },
   { title: "封信", body: "柳风收到了最后一封信。" + later },
 ];
-let service, chrome, socket, base;
-const token = randomUUID();
 
-function seed() {
+function seed(databasePath) {
   const db = new Database(databasePath);
   try {
     const store = new DomainStore(db);
@@ -54,81 +40,7 @@ function seed() {
   } finally { db.close(); }
 }
 
-async function until(read, label) {
-  const end = Date.now() + 20000;
-  while (Date.now() < end) {
-    const value = await read();
-    if (value) return value;
-    await delay(80);
-  }
-  throw new Error("等待超时：" + label);
-}
-async function stop(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const exit = once(child, "exit");
-  child.kill();
-  await Promise.race([exit, delay(2500, undefined, { ref: false })]);
-}
-
-try {
-  const { head, projectId } = seed();
-  const childOptions = { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] };
-  service = spawn(process.execPath, ["packages/server/dist/index.js"], { ...childOptions,
-    env: { ...process.env, NOVA_NOVEL_PORT: "0", NOVA_NOVEL_HOST: "127.0.0.1", NOVA_NOVEL_DATA_DIR: dir, NOVA_NOVEL_DB_PATH: databasePath,
-      NOVA_NOVEL_PAIR_TOKEN: token, NOVA_NOVEL_WEB_ROOT: resolve("packages/web/dist") } });
-  let serviceOutput = "";
-  service.stdout.on("data", data => { serviceOutput += data; });
-  service.stderr.on("data", data => { serviceOutput += data; });
-  base = await until(() => {
-    if (service.exitCode !== null) throw new Error("测试服务已退出：" + serviceOutput.slice(-1600));
-    return serviceOutput.match(/Nova Novel ready at (http:\/\/[^\s]+)/)?.[1];
-  }, "本机服务");
-  const profile = join(dir, "chromium");
-  chrome = spawn(browserPath, ["--headless=new", "--disable-gpu", "--disable-background-networking", "--no-first-run",
-    "--no-default-browser-check", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { windowsHide: true, stdio: "ignore" });
-  const port = await until(async () => {
-    if (chrome.exitCode !== null) throw new Error("Chromium 已退出：" + chrome.exitCode);
-    try { return (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]; }
-    catch { return null; }
-  }, "隔离浏览器");
-  const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
-  socket = new WebSocket(tabs.find(tab => tab.type === "page").webSocketDebuggerUrl);
-  await once(socket, "open");
-  let id = 0;
-  const pending = new Map();
-  const errors = [];
-  const paths = [];
-  socket.addEventListener("message", event => {
-    const msg = JSON.parse(String(event.data));
-    if (msg.method === "Runtime.exceptionThrown") errors.push(msg.params.exceptionDetails.text);
-    if (msg.method === "Network.requestWillBeSent") paths.push(new URL(msg.params.request.url).pathname);
-    if (!msg.id || !pending.has(msg.id)) return;
-    const done = pending.get(msg.id); pending.delete(msg.id);
-    clearTimeout(done.timer);
-    if (msg.error) done.reject(new Error(msg.error.message));
-    else done.resolve(msg.result);
-  });
-  const cdp = (method, params = {}) => new Promise((resolveResult, reject) => {
-    const call = ++id;
-    const timer = setTimeout(() => { pending.delete(call); reject(new Error("CDP 超时：" + method)); }, 12000);
-    pending.set(call, { resolve: resolveResult, reject, timer });
-    socket.send(JSON.stringify({ id: call, method, params }));
-  });
-  const evaluate = async expression => {
-    const result = await cdp("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-    return result.result.value;
-  };
-  const click = (selector, label = "") => until(() => evaluate(`(() => {
-    const node = [...document.querySelectorAll(${JSON.stringify(selector)})].find(e => e.getClientRects().length && !e.disabled && e.textContent.includes(${JSON.stringify(label)}));
-    if (!node) return false;
-    node.click(); return true;
-  })()`), "点击 " + (label || selector));
-  const selected = quote => until(() => evaluate(`getSelection().toString() === ${JSON.stringify(quote)} && !!getSelection().anchorNode?.parentElement.closest('.manuscript-editor')`), "编辑器选中原文 " + quote);
-  await cdp("Runtime.enable");
-  await cdp("Network.enable");
-  await cdp("Emulation.setDeviceMetricsOverride", { width: 1450, height: 1000, deviceScaleFactor: 1, mobile: false });
-  await cdp("Page.navigate", { url: base + "/#pair=" + token });
+await withNovelBrowser(seed, async ({ fixture: { head, projectId }, base, token, cdp, evaluate, click, until, selected, errors, paths }) => {
   await click(".nav-section-toggle", "创作工具");
   await click(".nav-button", "元素");
   await click(".element-list button", "柳风");
@@ -185,12 +97,4 @@ try {
   await until(() => evaluate("document.body.innerText.includes('正文已有变化') && getSelection().isCollapsed"), "原稿变化后保留新文字");
   assert.ok(await evaluate("document.querySelector('.manuscript-editor').innerText.includes('作者临时修订这处证据。')"));
   console.log("PASS  Chromium 阅读回归。连续查引文后返回重逢，恢复小柳选区及 " + writingScroll + "px 纸面滚动。资料页可筛选随身信物，普通导航清理返回点。查阅保持版本，新改正文得到保留并提示重新定位。");
-  await cdp("Browser.close").catch(() => {});
-} finally {
-  socket?.close();
-  await stop(chrome);
-  await stop(service);
-  assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
-  assert.ok(resolve(dir).startsWith(resolve(tmpdir(), "nova-longform-reading-")));
-  await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 });
-}
+});
