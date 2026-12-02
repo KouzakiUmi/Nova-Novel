@@ -29,7 +29,7 @@ export function TermMatrix({ scope, scenes, suggestions, onOpenScene }: {
     downloadChartFile(scope + " - 同段共现.csv", new Blob(["\uFEFF" + rows.map(row => row.map(escape).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
   }
   return <section className="analysis-card term-matrix">
-    <h2>词语共现</h2><p>哪些名字或意象出现在同一段？输入 2–6 个词，用逗号隔开。每段中重复出现同一词只计一次。</p>
+    <h2>词语共现</h2><p>哪些名字或意象出现在同一段？输入 2–6 个词，用逗号隔开。以正文中的空行区分段落，段内重复出现同一词只计一次。</p>
     <form className="analysis-search" onSubmit={event => {
       event.preventDefault();
       const chosen = [...new Set(input.split(/[,，、\n]+/).map(term => term.trim()).filter(Boolean))];

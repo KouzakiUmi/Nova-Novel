@@ -7,6 +7,7 @@ import { DistributionChart } from "./DistributionChart";
 import { SceneParagraphs } from "./SceneParagraphs";
 import { TermMatrix } from "./TermMatrix";
 import { IngestReviewPanel } from "./IngestReviewPanel";
+import { LedgerDiagram } from "./LedgerDiagram";
 import "./manuscript-analysis.css";
 
 const metrics = {
@@ -15,7 +16,7 @@ const metrics = {
   citedSceneCount: { title: "账本引证", unit: "有引证的场数", color: "#996c30" },
 };
 type Metric = keyof typeof metrics;
-type Tab = Metric | "matrix" | "ingest";
+type Tab = Metric | "matrix" | "ingest" | "ledger";
 function chapterLabel(bin: ManuscriptBin) {
   return bin.fromChapter === bin.toChapter ? "第 " + bin.fromChapter + " 章 · " + bin.firstTitle : "第 " + bin.fromChapter + "–" + bin.toChapter + " 章";
 }
@@ -52,7 +53,7 @@ export default function ManuscriptAnalysisView({ snapshot, onOpenScene, onBefore
     else if (match.keyword) params.set("keyword", match.keyword);
   }
   const url = "/api/manuscript-analysis?" + params;
-  const needsChartData = tab !== "matrix" && tab !== "ingest";
+  const needsChartData = tab in metrics;
   useEffect(() => {
     if (!needsChartData) return;
     const controller = new AbortController();
@@ -83,7 +84,12 @@ export default function ManuscriptAnalysisView({ snapshot, onOpenScene, onBefore
   }
   async function retry() {
     setResponse(null);
-    try { await onRefresh(); } finally { setAttempt(value => value + 1); }
+    try {
+      await onRefresh();
+      setAttempt(value => value + 1);
+    } catch (cause) {
+      setResponse({ url, error: cause instanceof Error ? cause.message : "当前稿刷新失败，请重试。" });
+    }
   }
   return <main className="manuscript-analysis page-scroll">
     <div className="analysis-page">
@@ -96,10 +102,12 @@ export default function ManuscriptAnalysisView({ snapshot, onOpenScene, onBefore
         {range && <button type="button" className="text-button" onClick={() => selectRange(1,n)}><Undo2 size={14} />返回全书</button>}
       </form>}
       <nav className="analysis-tabs" aria-label="分析类型">
-        {([...Object.entries(metrics).map(([key, m]) => [key, m.title]), ["matrix","词语共现"], ["ingest","AI 提取与审阅"]] as [Tab,string][]).map(([id,label]) =>
+        {([...Object.entries(metrics).map(([key, m]) => [key, m.title]), ["matrix","词语共现"], ["ledger","关系与事件"], ["ingest","AI 提取与审阅"]] as [Tab,string][]).map(([id,label]) =>
           <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}
       </nav>
       {tab === "matrix" && <TermMatrix scope={scope} scenes={matrixScenes} suggestions={elements.filter(e => e.type === "character").map(e => e.name)} onOpenScene={onOpenScene} />}
+      {tab === "ledger" && <LedgerDiagram key={[head,from,to].join(":")} projectId={project.projectId} routeId={project.activeRouteId} revisionId={head}
+        from={from} to={to} scope={scope} elements={elements} onOpenScene={onOpenScene} onRefresh={onRefresh} onExtract={() => setTab("ingest")} />}
       {tab === "ingest" && <IngestReviewPanel projectId={project.projectId} aiReady={snapshot.connection.state === "connected"}
         {...(range || !n ? { chapterIds: rangeIds } : {})} onBeforeStart={onBeforeStart} onApplied={async () => { await onRefresh(); setAttempt(v => v+1); }} />}
       {metric && <section className="analysis-card">

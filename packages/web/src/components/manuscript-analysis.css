@@ -1,5 +1,9 @@
 .analysis-workspace { height: 100%; min-width: 0; }
 .analysis-workspace[hidden] { display: none; }
+.analysis-ledger-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.ledger-diagram svg { display: block; min-width: 420px; width: 100%; height: auto; }
+.ledger-diagram > small { display: block; color: var(--muted); padding: 10px 0; }
+.ledger-empty { padding: 12px 0; }
 .manuscript-analysis { background: var(--paper); }
 .analysis-page { max-width: 1130px; margin: auto; padding: clamp(20px, 4vw, 54px); }
 .analysis-intro, .analysis-detail-header, .analysis-detail nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; }

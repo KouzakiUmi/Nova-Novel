@@ -361,6 +361,10 @@ function reply(body) {
           semanticType: "world_fact",
           quote: firstParagraph,
         },
+        ...(firstParagraph.includes("收据一直放在铁盒里") ? [{
+          proposalId: "fp-stored-in", subjectName: "旧收据", predicate: "存放于", value: "铁盒",
+          semanticType: "world_fact", quote: firstParagraph,
+        }] : []),
       ],
       eventProposals: [
         {
@@ -387,7 +391,7 @@ function reply(body) {
   return "门铃又响了一次。阿禾没有抬头，只把针从旧线孔里慢慢拉出来。\n\n“鞋修好之前，”她说，“你可以先坐。”";
 }
 
-createServer((request, response) => {
+const server = createServer((request, response) => {
   if (request.method === "GET" && request.url?.endsWith("/models")) {
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ data: [{ id: "nova-writer" }, { id: "nova-checker" }] }));
@@ -405,4 +409,5 @@ createServer((request, response) => {
     send({ id: "fake", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
     response.end("data: [DONE]\n\n");
   });
-}).listen(port, "127.0.0.1", () => console.log(`fake openai at http://127.0.0.1:${port}/v1`));
+});
+server.listen(port, "127.0.0.1", () => console.log("fake openai at http://127.0.0.1:" + server.address().port + "/v1"));
