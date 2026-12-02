@@ -1,0 +1,7 @@
+.research-pagination { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 12px 0; }
+.research-ledger { margin: 12px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; }
+.research-ledger summary { cursor: pointer; font-weight: 500; }
+.research-ledger label { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.research-ledger input { min-width: 0; }
+.research-ledger p { margin: 0; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.research-ledger small { display: block; color: var(--muted); }

@@ -84,7 +84,8 @@ const hooks: WorkflowHooks = {
   },
   retrieve(query) {
     const project = store.getProject(query.projectId);
-    return knowledge.queryContext({ ...query, branchId: query.branchId || project.activeBranchId });
+    const scene = query.sceneId ? store.getScene(query.sceneId, query.revisionId) : undefined;
+    return querySceneContext(knowledge, { ...query, branchId: query.branchId || project.activeBranchId }, scene, true);
   },
   async generate(input) {
     const request = generationRequest(input);

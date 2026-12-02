@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 import type { ContextBundle, Scene, WorkspaceSnapshot } from "@nova-novel/shared";
 import { api } from "../lib/api";
 import type { Passage } from "../lib/passage";
-
-const meanings = { world_fact: "世界事实", belief: "角色信念", rumor: "传闻", deception: "误导", plan: "计划", hypothesis: "假设" };
+import { factDescription, factMeaning } from "./ContextRecords";
 
 interface Props {
   snapshot: WorkspaceSnapshot;
@@ -41,7 +40,7 @@ export function SceneBrief({ snapshot, scene, onOpenScene }: Props) {
         {indexIssue && <p className="inline-note" role="status">当前修订的索引{indexIssue.reason === "keyword_index_error" ? "有失败项" : "尚未齐全"}，可在资料页从正文重建。</p>}
         <h4>已确认的账本记录 · {bundle.facts.length}</h4>
         {omittedFacts && <p className="panel-description">另有 {omittedFacts} 条可见记录未选入本场，可到资料页核对。</p>}
-        {bundle.facts.slice(0, limit).map(fact => <p key={fact.factId}><strong>{names.get(fact.subjectId) ?? fact.subjectId}</strong> · {fact.predicate} · {typeof fact.value === "object" && fact.value ? names.get(fact.value.entityId) ?? fact.value.entityId : String(fact.value ?? "未知")}<br/><small>{meanings[fact.semanticType]} · {fact.sourceKind === "author_setting" ? "作者设定" : "采用正文"}</small></p>)}
+        {bundle.facts.slice(0, limit).map(fact => <p key={fact.factId}>{factDescription(fact, names)}<br/><small>{factMeaning[fact.semanticType]} · {fact.sourceKind === "author_setting" ? "作者设定" : "采用正文"}</small></p>)}
         {!bundle.facts.length && <p className="quiet-empty">这个视角和时点还没有可确认的账本记录。</p>}
         <h4>可回查的原文 · {bundle.evidence.length}</h4>
         {bundle.evidence.slice(0, limit).map(item => <blockquote key={item.evidenceId}>{item.quote.slice(0, 220)}{item.quote.length > 220 && "…"}

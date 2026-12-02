@@ -255,6 +255,7 @@ export function registerBuiltinNodeTypes(registry: NodeTypeRegistry): void {
         projectId: ctx.projectId,
         branchId: (ctx.config.branchId as string) ?? "",
         routeId: scene?.routeId ?? ref.routeId ?? "",
+        sceneId: ref.sceneId,
         revisionId: ctx.hooks.getRevisionId(ctx.projectId),
         query: (ctx.config.query as string) ?? scene?.title ?? ref.sceneId,
         purpose,
