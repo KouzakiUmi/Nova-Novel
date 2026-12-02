@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState } from "react";
 import type { ImportedChapterDraft, IngestPlan, ManuscriptBatch, ManuscriptPreview } from "@nova-novel/shared";
-import { flattenImportChapters, manuscriptAsText, parseManuscript, planImportBatches, sliceByChapterPattern, summarizeManuscript } from "@nova-novel/shared";
+import { countWords, flattenImportChapters, manuscriptAsText, parseManuscript, planImportBatches, sliceByChapterPattern, summarizeManuscript } from "@nova-novel/shared";
 import { ArrowRight, CircleAlert, FileUp, LoaderCircle, Sparkles, X } from "lucide-react";
 import { useDialogKeyboard } from "./useDialogKeyboard";
 import { api } from "../lib/api";
 import { ImportPreview } from "./ImportPreview";
 import { IngestReviewPanel } from "./IngestReviewPanel";
+import { encodingLabels, isTextFile, readManuscriptFile, type ManuscriptEncoding, type ManuscriptFileResult } from "../lib/manuscript-file";
 
 export interface ImportTarget { projectId: string; title: string; headRevisionId: string }
 type Destination = "write" | "analysis";
@@ -30,6 +31,10 @@ const ABNORMAL_WORDS = 20_000;
 export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOpenProject }: ImportDialogProps) {
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
+  const [fileSource, setFileSource] = useState<ManuscriptFileResult | null>(null);
+  const [encoding, setEncoding] = useState<ManuscriptEncoding>("auto");
+  const [textFile, setTextFile] = useState<File | null>(null);
+  const suggestedTitle = useRef("");
   const [useAi, setUseAi] = useState(aiReady);
   const [preview, setPreview] = useState<ManuscriptPreview | null>(null);
   const [plan, setPlan] = useState<IngestPlan | null>(null);
@@ -50,7 +55,7 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
   const sizes = useMemo(() => preview?.chapters.map(({ scenes }) => {
     const cached = sizeCache.get(scenes);
     if (cached !== undefined) return cached;
-    const words = scenes.reduce((sum, s) => sum + s.body.replace(/\s/g, "").length, 0);
+    const words = scenes.reduce((sum, s) => sum + countWords(s.body), 0);
     sizeCache.set(scenes, words);
     return words;
   }) ?? [], [preview, sizeCache]);
@@ -80,22 +85,28 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
   }
   useDialogKeyboard(dialog, requestClose);
 
-  function readFile(file: File) {
+  function readFile(file: File, choice: ManuscriptEncoding = "auto") {
     void perform("read", async () => {
       try {
-        const content = await file.text();
-        if (!content.trim()) throw new Error("文件里没有文字内容。");
-        setText(content);
-        if (!title) setTitle(file.name.replace(/\.(md|markdown|txt)$/i, "") || file.name);
+        setEncoding(choice); setTextFile(isTextFile(file.name) ? file : null);
+        const source = await readManuscriptFile(file, choice);
+        setFileSource({ ...source, scope: file.name + " · " + source.scope }); setText(source.text);
+        if (!title || title === suggestedTitle.current) {
+          suggestedTitle.current = file.name.replace(/\.[^.]+$/, "") || file.name;
+          setTitle(suggestedTitle.current);
+        }
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "未能读取此书稿。";
+        throw new Error(message + (text ? " 下方保留了上次的原稿。" : ""));
       } finally { if (fileRef.current) fileRef.current.value = ""; }
     });
   }
 
   function analyze() {
     void perform("analyze", async () => {
-      let chapters = parseManuscript(text).chapters;
+      let chapters = fileSource?.chapters ?? parseManuscript(text).chapters;
       let proposal: IngestPlan | null = null;
-      const warnings: string[] = [];
+      const warnings = [...(fileSource?.warnings ?? [])];
       let aiSplit = false;
       if (useAi && aiReady) {
         const all = chapters.flatMap(c => c.scenes.map(s => s.body)).join("\n\n");
@@ -103,12 +114,12 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
         try {
           const result = await api.ingestPlan({ useAi: true, digest: {
             chapterCount: chapters.length, sceneCount: chapters.reduce((sum, c) => sum + c.scenes.length, 0),
-            wordCount: all.replace(/\s/g, "").length, titles: chapters.slice(0, 120).map(c => c.title),
+            wordCount: countWords(all), titles: chapters.slice(0, 120).map(c => c.title),
             head: all.slice(0, 1200), middle: all.slice(Math.max(0, middle - 200), middle + 200), tail: all.slice(-400), opening: text.slice(0, 1200),
           } });
           proposal = result.plan;
           warnings.push(...result.warnings);
-          if (proposal?.chapterPattern) {
+          if (proposal?.chapterPattern && !fileSource?.chapters) {
             const revised = sliceByChapterPattern(text, proposal.chapterPattern);
             if (revised) { chapters = revised; aiSplit = true; }
           }
@@ -144,6 +155,7 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
       setJob(cursor);
     }
     setJob(null); setPreview(null); setPlan(null); setText(cursor.remainder); setConfirmDiscard(false);
+    setFileSource(null); setTextFile(null);
     if (cursor.intent === "prefix") return;
     setComplete(true);
     if (cursor.intent === "extract" && current) await extract(current);
@@ -182,17 +194,21 @@ export function ImportDialog({ aiReady, busy, onCancel, onImport, onAppend, onOp
         <div className="continue-actions"><button className="button primary" disabled={pending} onClick={() => open("analysis")}>打开作品分析</button><button className="button secondary" disabled={pending} onClick={() => open("write")}>打开写作页</button></div>
       </div> : sourceMode ? <div className="new-project-body">
         {!target && <><label className="field-label">作品名<input data-autofocus value={title} disabled={pending} onChange={e => setTitle(e.target.value)} maxLength={200} placeholder="导入的作品" /></label>
-          <div className="import-source-row"><button className="button secondary" disabled={pending} onClick={() => fileRef.current?.click()}><FileUp size={15} />选择 Markdown / TXT 文件</button>
-          <input ref={fileRef} type="file" accept=".md,.markdown,.txt" hidden onChange={e => { const file = e.target.files?.[0]; if (file) readFile(file); }} /><span>{text ? text.length.toLocaleString("zh-CN") + " 字符" : "也可以粘贴全文"}</span></div></>}
-        <label className="field-label">{target ? "尚未入库的余稿" : "小说全文"}<textarea rows={8} value={text} disabled={pending} onChange={e => setText(e.target.value)} placeholder="粘贴正文，先在本机预览章节。每次可解析 600 万字符。" /></label>
-        <label className={"import-ai-option" + (!aiReady ? " disabled" : "")}><input type="checkbox" checked={useAi && aiReady} disabled={!aiReady || pending} onChange={e => setUseAi(e.target.checked)} /><Sparkles size={15} /><span><strong>AI 协助分章</strong><small>{aiReady ? "发送目录与开头、中段和结尾的摘录，由模型建议标题识别规则。" : "接入模型后可用，当前使用本地分章。"}</small></span></label>
+          <div className="import-source-row"><button className="button secondary" disabled={pending} onClick={() => fileRef.current?.click()}><FileUp size={15} />选择书稿文件</button>
+          <input ref={fileRef} type="file" accept=".md,.markdown,.txt,.docx,.epub" hidden onChange={e => { const file = e.target.files?.[0]; if (file) readFile(file); }} /><span>{working === "read" ? "正在本机读取…" : text ? text.length.toLocaleString("zh-CN") + " 字符" : "支持 Markdown、TXT、DOCX、EPUB，也可以粘贴全文"}</span></div>
+          {textFile && <label className="field-label">文本编码<select value={encoding} disabled={pending} onChange={e => readFile(textFile, e.target.value as ManuscriptEncoding)}>
+            {(Object.keys(encodingLabels) as ManuscriptEncoding[]).map(value => <option value={value} key={value}>{encodingLabels[value]}</option>)}
+          </select></label>}
+          {fileSource && <p className="panel-description" role="status">{fileSource.scope} {fileSource.warnings.join(" ")}</p>}</>}
+        <label className="field-label">{target ? "尚未入库的余稿" : "小说全文"}<textarea rows={8} value={text} disabled={pending} onChange={e => { setText(e.target.value); setFileSource(null); setTextFile(null); }} placeholder="粘贴正文，先在本机预览章节。每次可解析 600 万字符。" /></label>
+        <label className={"import-ai-option" + (!aiReady ? " disabled" : "")}><input type="checkbox" checked={useAi && aiReady} disabled={!aiReady || pending} onChange={e => setUseAi(e.target.checked)} /><Sparkles size={15} /><span><strong>{fileSource?.chapters ? "AI 建议处理方案" : "AI 协助分章"}</strong><small>{aiReady ? (fileSource?.chapters ? "保留文件章节结构，发送目录和少量正文摘录，让模型建议后续处理方式。" : "发送目录与开头、中段和结尾的摘录，由模型建议标题识别规则。") : "接入模型后可用，当前在本机读取章节。"}</small></span></label>
         <div className="continue-actions"><button className="button primary" disabled={pending || !text.trim()} onClick={analyze}>{pending ? <LoaderCircle size={15} className="spin" /> : <ArrowRight size={15} />}{target ? "继续分析剩余文本" : "分析并预览分章"}</button>
           {target && <button className="button secondary" disabled={pending || !text.trim()} onClick={() => start([{ title: "未分章正文", scenes: [{ title: "第一场", body: text }] }], "all")}>剩余作为一章入库</button>}</div>
       </div> : preview && <div className="new-project-body import-preview">
         {plan?.analysis && <p className="ingest-analysis">{plan.analysis}</p>}
         {preview.warnings.map(warning => <p className="inline-note" key={warning}>{warning}</p>)}
         {firstAbnormal >= 0 && <p className="inline-note"><CircleAlert size={14} />第 {firstAbnormal + 1} 章超过 2 万字，可能有标题尚未识别。可修订原文后重新分章。</p>}
-        <ImportPreview preview={preview} sizes={sizes} abnormalLimit={ABNORMAL_WORDS} onRename={rename} />
+        <ImportPreview preview={preview} sizes={sizes} abnormalLimit={ABNORMAL_WORDS} fileStructure={!!fileSource?.chapters} onRename={rename} />
         <div className="ingest-options" role="group" aria-label="选择处理方案">
           {options.map((option, index) => <button key={option.id + index} className="ingest-option" disabled={pending || (option.extract && !aiReady)} onClick={() => start(preview.chapters, option.extract ? "extract" : "all")}>
             <strong>{option.title}</strong><small>{option.detail}</small>

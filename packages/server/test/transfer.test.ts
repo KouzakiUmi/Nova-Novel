@@ -7,6 +7,11 @@ import { exportBackup, exportMarkdown, parseManuscript, summarizeManuscript, sli
 import { chunkImportUnits, flattenImportChapters, planImportBatches } from "@nova-novel/shared";
 import { planManuscriptIngest } from "../src/agent/ingest-planner.js";
 
+test("import previews measure mixed prose in the same words as the manuscript reader", () => {
+  const { chapters } = parseManuscript("第一章\n\n见字，Hello world！ 2026\n\n第二章\n\n再见。");
+  assert.equal(summarizeManuscript(chapters, false).wordCount, 7);
+});
+
 test("markdown manuscript import creates chapters and scenes with one initial revision", () => {
   const db = new Database(":memory:");
   try {

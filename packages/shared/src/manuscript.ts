@@ -1,4 +1,5 @@
 import type { ImportedChapterDraft, ImportedSceneDraft, ManuscriptPreview } from "./index.js";
+import { countWords } from "./word-count.js";
 
 export type ImportedScene = ImportedSceneDraft;
 const NUM = "0-9零一二三四五六七八九十百千万两";
@@ -31,6 +32,11 @@ function isSceneHeading(line: string): boolean {
   const text = cleanHeadingLine(line);
   if (!text || text.length > MAX_TITLE_LINE) return false;
   return SCENE_RE.test(text);
+}
+export function numberedManuscriptHeading(line: string): "chapter" | "scene" | undefined {
+  if (isChapterHeading(line)) return "chapter";
+  if (isSceneHeading(line)) return "scene";
+  return undefined;
 }
 function isSeparator(line: string): boolean {
   const text = line.trim();
@@ -119,7 +125,7 @@ export function summarizeManuscript(chapters: ImportedChapterDraft[], aiUsed: bo
     chapters,
     chapterCount: chapters.length,
     sceneCount: scenes.length,
-    wordCount: scenes.reduce((sum, scene) => sum + scene.body.replace(/\s/g, "").length, 0),
+    wordCount: scenes.reduce((sum, scene) => sum + countWords(scene.body), 0),
     aiUsed,
     warnings,
   };
