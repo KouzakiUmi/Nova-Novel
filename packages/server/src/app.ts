@@ -16,7 +16,7 @@ import type { GuidedOutlineService } from "./guide.js";
 import type { GuidedWorkflowService } from "./workflow-guide.js";
 import { CreativeAssistService, ElementGuideService } from "./assist.js";
 import { IngestRunner } from "./ingest.js";
-import { exportBackup, exportMarkdown, parseBackup } from "./transfer.js";
+import { BACKUP_REQUEST_BYTES, exportBackup, exportMarkdown, parseBackup } from "./transfer.js";
 import { NotionCopilotError, NotionCopilotPlugin } from "./integrations/notion-copilot.js";
 
 export interface AppServices { store: DomainStore; knowledge: KnowledgeService; workflow: WorkflowService; pi: PiHost; guide?: GuidedOutlineService; workflowGuide?: GuidedWorkflowService; elementGuide?: ElementGuideService; assist?: CreativeAssistService; notion?: NotionCopilotPlugin; ingestDir?: string }
@@ -67,10 +67,12 @@ function parseImportChapters(value: unknown): ImportedChapterDraft[] {
     })) : [],
   }));
 }
-async function body(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Body> {  const contentType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+async function body(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Body> {
+  const contentType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+  const tooLarge = () => new DomainError(413, "BODY_TOO_LARGE", `请求正文超过 ${maxBytes / 1024 / 1024} MiB 上限`);
   if (contentType !== undefined && contentType !== "application/json") throw new DomainError(415, "JSON_REQUIRED", "请使用 application/json");
   const declared = request.headers["content-length"];
-  if (declared && (!/^\d+$/.test(declared) || Number(declared) > maxBytes)) throw new DomainError(413, "BODY_TOO_LARGE", "请求正文超过允许大小");
+  if (declared && (!/^\d+$/.test(declared) || Number(declared) > maxBytes)) throw tooLarge();
   const text = await new Promise<string>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -78,7 +80,7 @@ async function body(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promis
     request.on("data", (chunk: Buffer) => {
       if (failed) return;
       size += chunk.length;
-      if (size > maxBytes) { failed = true; reject(new DomainError(413, "BODY_TOO_LARGE", "请求正文超过允许大小")); chunks.length = 0; return; }
+      if (size > maxBytes) { failed = true; reject(tooLarge()); chunks.length = 0; return; }
       chunks.push(chunk);
     });
     request.on("end", () => { if (!failed) resolve(Buffer.concat(chunks).toString("utf8")); });
@@ -115,7 +117,7 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
   const appearanceDir = pi.settings?.view().dataDir ?? process.env.NOVA_NOVEL_DATA_DIR ?? resolve(process.cwd(), "data");
   const ingest = new IngestRunner(store, assist, ingestDir ?? resolve(appearanceDir, "ingest", "runs"), indexRevision);
   const notion = providedNotion ?? new NotionCopilotPlugin(appearanceDir);
-  function snapshot(projectId?: string, evidenceScope: "current" | "backup" = "current"): WorkspaceSnapshot {
+  function snapshot(projectId?: string): WorkspaceSnapshot {
     const project = store.getProject(projectId);
     const branch = store.getBranch(project.activeBranchId);
     const guided = guide?.current(project.projectId);
@@ -125,10 +127,8 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     const projects = store.listProjects(true);
     const facts = knowledge.listFacts(project.projectId);
     const events = knowledge.listEvents(project.projectId);
-    const evidence = evidenceScope === "backup"
-      ? store.listKnowledgeEvidence(project.projectId)
-      : knowledge.listRevisionEvidence?.(project.projectId, branch.headRevisionId, new Set([...facts, ...events].flatMap(item => item.evidenceIds)))
-        ?? sceneBodyEvidence(manifest.scenes, branch.headRevisionId);
+    const evidence = knowledge.listRevisionEvidence?.(project.projectId, branch.headRevisionId, new Set([...facts, ...events].flatMap(item => item.evidenceIds)))
+      ?? sceneBodyEvidence(manifest.scenes, branch.headRevisionId);
     return {
       projects: projects.filter(item => !item.archivedAt), archivedProjects: projects.filter(item => item.archivedAt), activeProject: project, branches: store.listBranches(project.projectId), routes: store.listRoutes(project.projectId),
       chapters: manifest.chapters, scenes: manifest.scenes, notes: store.listNotes(project.projectId), annotations: store.listAnnotations(project.projectId), characterArcs: store.listCharacterArcs(project.projectId),
@@ -219,7 +219,12 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     }
     if (method === "GET" && path === "/api/bootstrap") { json(response, 200, snapshot(url.searchParams.get("projectId") ?? undefined)); return; }
     if (method === "GET" && path === "/api/export/markdown") { const projectId = requiredString(url.searchParams.get("projectId"), "projectId"); response.writeHead(200, { "Content-Type": "text/markdown; charset=utf-8", "Content-Disposition": `attachment; filename="nova-novel-${projectId}.md"`, "Cache-Control": "no-store" }); response.end(exportMarkdown(snapshot(projectId))); return; }
-    if (method === "GET" && path === "/api/export/backup") { const projectId = requiredString(url.searchParams.get("projectId"), "projectId"); response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="nova-novel-${projectId}.json"`, "Cache-Control": "no-store" }); response.end(JSON.stringify(exportBackup(snapshot(projectId, "backup")), null, 2)); return; }
+    if (method === "GET" && path === "/api/export/backup") {
+      const projectId = requiredString(url.searchParams.get("projectId"), "projectId");
+      const backup = exportBackup(snapshot(projectId), store.listKnowledgeEvidence(projectId));
+      response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="nova-novel-${projectId}.json"`, "Cache-Control": "no-store" });
+      response.end(JSON.stringify(backup)); return;
+    }
     if (path === "/api/events" && method === "GET" && url.searchParams.has("projectId")) { json(response, 200, { events: store.listInteractionEvents(requiredString(url.searchParams.get("projectId"), "projectId"), Number(url.searchParams.get("cursor") ?? 0), Number(url.searchParams.get("limit") ?? 200)) }); return; }
     if (path === "/api/events/export" && method === "GET") { const projectId = requiredString(url.searchParams.get("projectId"), "projectId"); response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="nova-novel-interactions-${projectId}.json"`, "Cache-Control": "no-store" }); response.end(JSON.stringify({ format: "nova-novel-interactions/1", events: store.listAllInteractionEvents(projectId) }, null, 2)); return; }
     if (path === "/api/notes" && method === "GET") { json(response, 200, { notes: store.listNotes(requiredString(url.searchParams.get("projectId"), "projectId")) }); return; }
@@ -285,7 +290,12 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     const ingestStatus = path.match(/^\/api\/ingest\/([0-9a-f-]+)$/);
     if (ingestStatus && method === "GET") { json(response, 200, ingest.get(ingestStatus[1]!)); return; }
     if (!["POST", "PATCH", "DELETE", "PUT"].includes(method)) throw new DomainError(404, "NOT_FOUND", "接口不存在");
-    if (path === "/api/import/backup" && method === "POST") { const backupInput = await body(request, 20 * 1024 * 1024); const restored = store.restoreBackup(parseBackup(backupInput.backup)); indexRevision(restored.project.projectId, restored.revision.revisionId); json(response, 201, { ...restored, snapshot: snapshot(restored.project.projectId) }); return; }
+    if (path === "/api/import/backup" && method === "POST") {
+      const backupInput = await body(request, BACKUP_REQUEST_BYTES);
+      const restored = store.restoreBackup(parseBackup(backupInput.backup));
+      indexRevision(restored.project.projectId, restored.revision.revisionId);
+      json(response, 201, { ...restored, snapshot: snapshot(restored.project.projectId) }); return;
+    }
     const input = await body(request, path.startsWith("/api/import") || path.startsWith("/api/ingest") ? 20 * 1024 * 1024 : MAX_BODY_BYTES);
     if (path === "/api/appearance" && method === "PUT") { json(response, 200, writeAppearanceSettings(appearanceDir, input)); return; }
     if (path === "/api/events" && method === "POST") { const seq = store.recordInteraction({ projectId: requiredString(input.projectId, "projectId"), kind: requiredString(input.kind, "kind", 100), ...(typeof input.sceneId === "string" ? { sceneId: input.sceneId } : {}), ...(input.actor === "system" || input.actor === "author" ? { actor: input.actor } : {}), ...(input.meta && typeof input.meta === "object" && !Array.isArray(input.meta) ? { meta: input.meta as AuthoringEvent["meta"] } : {}) }); json(response, 201, { seq }); return; }

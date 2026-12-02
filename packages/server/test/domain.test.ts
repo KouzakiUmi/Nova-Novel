@@ -273,8 +273,6 @@ test("bootstrap reads one current manifest and valid evidence, while backup reta
     const projectId = f.project.projectId;
     const routeId = f.project.activeRouteId;
     const oldScene = f.store.listScenes(projectId)[0]!;
-    assert.ok(oldScene.pov);
-    knowledge.addEntity({ projectId, routeId, type: "character", name: oldScene.pov, sourceKind: "author_setting", reviewState: "confirmed" });
     knowledge.indexScene(oldScene, oldScene.baseRevisionId);
     const stale = knowledge.listSceneEvidence(projectId, oldScene.sceneId, oldScene.baseRevisionId)[0]!;
     const changed = f.store.saveScene(oldScene.sceneId, { baseRevisionId: oldScene.baseRevisionId, body: "第一页。\n\n第二页。" }).scene;
@@ -307,7 +305,15 @@ test("bootstrap reads one current manifest and valid evidence, while backup reta
     const backup = await (await fetch(`${base}/api/export/backup?projectId=${projectId}`)).json() as NovaBackup;
     assert.ok(backup.evidence.some(e => e.evidenceId === stale.evidenceId));
     const restored = f.store.restoreBackup(backup);
-    assert.equal(knowledge.listFacts(restored.project.projectId)[0]?.evidenceIds.length, 2);
+    assert.deepEqual(backup.inheritedEvidenceIds, [cited.evidenceId]);
+    const restoredScene = f.store.listScenes(restored.project.projectId)[0]!;
+    assert.equal(restoredScene.pov, oldScene.pov);
+    knowledge.indexScene(restoredScene, restored.revision.revisionId);
+    const references = knowledge.listFacts(restored.project.projectId)[0]!.evidenceIds;
+    assert.equal(references.length, 2);
+    const valid = knowledge.listRevisionEvidence(restored.project.projectId, restored.revision.revisionId, new Set(references));
+    assert.ok(valid.some(e => e.evidenceId === references[0] && e.quote === cited.quote));
+    assert.ok(!valid.some(e => e.evidenceId === references[1]));
 
     f.db.prepare("DELETE FROM kw_revision_indexes WHERE revision_id=?").run(renamed.baseRevisionId);
     const legacy = await bootstrap();
@@ -361,6 +367,15 @@ test("HTTP bootstrap, empty example ideas, saving, JSON errors and same-origin p
     assert.equal(badJson.status, 400);
     const oversized = await fetch(`${base}/api/projects`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "大".repeat(400_000) }) });
     assert.equal(oversized.status, 413);
+    const oversizedBackup = await new Promise<string>((resolve, reject) => {
+      const request = httpRequest(`${base}/api/import/backup`, { method: "POST", headers: { "Connection": "close", "Content-Type": "application/json", "Content-Length": String(128 * 1024 * 1024 + 1) } }, response => {
+        assert.equal(response.statusCode, 413);
+        let text = "";
+        response.setEncoding("utf8").on("data", chunk => { text += chunk; }).on("end", () => resolve(text));
+      });
+      request.on("error", reject).end();
+    });
+    assert.match(oversizedBackup, /128 MiB/);
     const badHost = await new Promise<number>(resolve => {
       const request = httpRequest(`${base}/api/health`, { headers: { Host: "attacker.example" } }, response => { response.resume(); resolve(response.statusCode ?? 0); }); request.end();
     });

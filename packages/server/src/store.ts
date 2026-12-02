@@ -9,6 +9,7 @@ import {
 import { DomainError, EXAMPLE_IDEAS, cardKey, initialManifest, planHash, requiredString, versionNumber, type RevisionManifest } from "./domain.js";
 import { newId, now, sha256, stableHash } from "./utils.js";
 import type { ImportedScene, NovaBackup } from "./transfer.js";
+import { parseStoryOrderFromTime } from "./knowledge/index.js";
 
 type JsonRow = { json: string };
 type StoredSelection = AuthoringSelection & { previousArtifactId?: string; undoTargetArtifactId?: string };
@@ -565,12 +566,24 @@ export class DomainStore {
       const chapterIds = new Map(backup.chapters.map(chapter => [chapter.chapterId, newId("chapter")]));
       const sceneIds = new Map(backup.scenes.map(scene => [scene.sceneId, newId("scene")]));
       const entityIds = new Map(backup.elements.map(entity => [entity.entityId, newId("entity")]));
+      const characterNames = new Map<string, string | null>();
+      const characterAliases = new Map<string, string | null>();
+      const registerPov = (names: Map<string, string | null>, routeId: string, label: string, id: string) => {
+        const key = JSON.stringify([routeId, label]);
+        names.set(key, names.has(key) && names.get(key) !== id ? null : id);
+      };
+      for (const entity of backup.elements) {
+        if (entity.type !== "character") continue;
+        const id = entityIds.get(entity.entityId)!;
+        registerPov(characterNames, entity.routeId, entity.name, id);
+        for (const alias of entity.aliases) registerPov(characterAliases, entity.routeId, alias, id);
+      }
       const scenes = backup.scenes.map(scene => {
         const chapterId = chapterIds.get(scene.chapterId);
         if (!chapterId) throw new DomainError(400, "INVALID_BACKUP", "场景引用了不存在的章节");
-        const povEntity = scene.pov ? backup.elements.find(entity => entity.entityId === scene.pov || entity.name === scene.pov || entity.aliases.includes(scene.pov!)) : undefined;
-        const pov = povEntity ? entityIds.get(povEntity.entityId) : undefined;
-        if (scene.pov && !pov) throw new DomainError(400, "INVALID_BACKUP", "场景视角无法对应到备份中的人物 ID、名称或别名");
+        const key = JSON.stringify([scene.routeId, scene.pov]);
+        const pov = scene.pov && (entityIds.get(scene.pov) ?? (characterNames.has(key) ? characterNames.get(key) : characterAliases.get(key)));
+        if (scene.pov && !pov && /^(?:ent|entity)_[a-f0-9]{16}$/.test(scene.pov)) throw new DomainError(400, "INVALID_BACKUP", "场景视角引用的人物 ID 不在备份中");
         return { ...scene, sceneId: sceneIds.get(scene.sceneId)!, projectId: project.projectId, chapterId, routeId: routeIds.get(scene.routeId) ?? project.activeRouteId, entityIds: scene.entityIds.map(id => entityIds.get(id)).filter((id): id is string => Boolean(id)), ...(pov ? { pov } : {}), baseRevisionId: "", updatedAt: now() };
       });
       const sourceGraph = backup.storyGraph;
@@ -595,22 +608,35 @@ export class DomainStore {
       const evidenceIds = new Map<string, string>();
       const usedEvidenceIds = new Set<string>();
       const backupHeadRevisionId = backup.branches.find(branch => branch.branchId === source.activeBranchId)?.headRevisionId ?? backup.branches[0]?.headRevisionId ?? "";
+      const inherited = new Set(backup.inheritedEvidenceIds);
+      const scenesById = new Map(scenes.map(scene => [scene.sceneId, scene]));
+      const blocksByScene = new Map<string, string[]>();
+      const insertEvidence = this.db.prepare("INSERT INTO kw_evidence(evidence_id,project_id,source_revision_id,scene_id,block_id,quote,content_hash,source_kind,route_id,narration_order,story_order,entity_refs,secret_refs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
       let migratedWholeEvidence = 0;
       for (const evidence of backup.evidence) {
         const sceneId = evidence.sceneId ? sceneIds.get(evidence.sceneId) : undefined;
-        const scene = sceneId ? scenes.find(item => item.sceneId === sceneId) : undefined;
-        const sourceRevisionId = evidence.sourceRevisionId === backupHeadRevisionId ? revision.revisionId : evidence.sourceRevisionId;
+        const scene = sceneId ? scenesById.get(sceneId) : undefined;
+        let sourceRevisionId = evidence.sourceRevisionId === backupHeadRevisionId ? revision.revisionId : evidence.sourceRevisionId;
         let quote = evidence.quote;
         let blockId = evidence.blockId;
         if (scene && evidence.sourceKind === "manuscript") {
-          const blocks = scene.body.split(/\n{2,}/).map(block => block.trim()).filter(Boolean);
+          let blocks = blocksByScene.get(scene.sceneId);
+          if (!blocks) {
+            blocks = scene.body.split(/\n{2,}/).map(block => block.trim()).filter(Boolean);
+            blocksByScene.set(scene.sceneId, blocks);
+          }
+          const ordinal = Number(evidence.blockId?.match(/_b(\d+)$/)?.[1]);
+          if (inherited.has(evidence.evidenceId) && evidence.blockId === `${evidence.sceneId}_b${ordinal}` &&
+              blocks[ordinal - 1] === quote && sha256(quote) === evidence.contentHash &&
+              routeIds.get(evidence.routeId) === scene.routeId && evidence.narrationOrder === scene.narrationOrder &&
+              evidence.storyOrder === parseStoryOrderFromTime(scene.storyTime)) sourceRevisionId = revision.revisionId;
           if (!blockId || blockId === "body") {
             const firstBlock = blocks[0];
-            if (firstBlock) { quote = firstBlock; blockId = `${scene.sceneId}_b1`; migratedWholeEvidence++; }
+            if (sourceRevisionId === revision.revisionId && firstBlock) { quote = firstBlock; blockId = `${scene.sceneId}_b1`; migratedWholeEvidence++; }
           } else {
             const blockMatch = blockId.match(/_b(\d+)$/);
             if (blockMatch) blockId = `${scene.sceneId}_b${blockMatch[1]}`;
-            else if (blocks.length) {
+            else if (sourceRevisionId === revision.revisionId && blocks.length) {
               const blockIndex = Math.max(0, blocks.indexOf(quote));
               blockId = `${scene.sceneId}_b${blockIndex + 1}`;
               quote = blocks[blockIndex] ?? quote;
@@ -618,10 +644,14 @@ export class DomainStore {
           }
         }
         const deterministicId = scene && evidence.sourceKind === "manuscript" && blockId ? `evidence_${sha256(`${project.projectId}:${sourceRevisionId}:${scene.sceneId}:${blockId}:${quote}`).slice(0, 24)}` : newId("evidence");
+        if (sourceRevisionId === revision.revisionId && usedEvidenceIds.has(deterministicId)) {
+          evidenceIds.set(evidence.evidenceId, deterministicId);
+          continue;
+        }
         const evidenceId = usedEvidenceIds.has(deterministicId) ? newId("evidence") : deterministicId;
         usedEvidenceIds.add(evidenceId);
         evidenceIds.set(evidence.evidenceId, evidenceId);
-        this.db.prepare("INSERT INTO kw_evidence(evidence_id,project_id,source_revision_id,scene_id,block_id,quote,content_hash,source_kind,route_id,narration_order,story_order,entity_refs,secret_refs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run(evidenceId, project.projectId, sourceRevisionId, sceneId ?? null, blockId ?? null, quote, sha256(quote), evidence.sourceKind, routeIds.get(evidence.routeId) ?? project.activeRouteId, evidence.narrationOrder ?? null, evidence.storyOrder ?? null, "[]", "[]");
+        insertEvidence.run(evidenceId, project.projectId, sourceRevisionId, sceneId ?? null, blockId ?? null, quote, sha256(quote), evidence.sourceKind, routeIds.get(evidence.routeId) ?? project.activeRouteId, evidence.narrationOrder ?? null, evidence.storyOrder ?? null, "[]", "[]");
       }
       if (migratedWholeEvidence) warnings.push(`${migratedWholeEvidence} 条旧版整场证据已按段落重新索引`);
       for (const entity of backup.elements) {

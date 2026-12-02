@@ -806,13 +806,14 @@ export class SqliteKnowledgeService implements KnowledgeService {
       summary: scene.summary,
       bodyHash: sha256(scene.body),
     });
-    const oldRows = this.all<{ evidence_id: string }>(
-      "SELECT evidence_id FROM kw_evidence WHERE project_id = ? AND scene_id = ? AND source_revision_id = ? AND source_kind = 'manuscript'",
-      scene.projectId, scene.sceneId, revisionId,
-    );
-    for (const row of oldRows) {
-      this.run("DELETE FROM kw_fts WHERE rowid IN (SELECT rowid FROM kw_fts WHERE ref_type = 'evidence' AND ref_id = ?)", row.evidence_id);
-      this.run("DELETE FROM kw_evidence WHERE evidence_id = ?", row.evidence_id);
+    const previous = "FROM kw_evidence WHERE project_id = ? AND scene_id = ? AND source_revision_id = ? AND source_kind = 'manuscript'";
+    const coordinates = [scene.projectId, scene.sceneId, revisionId];
+    if (this.get(`SELECT 1 ${previous} LIMIT 1`, ...coordinates)) {
+      // FTS5 的 ref_id 是 UNINDEXED。一场的旧段落一起清理，只读一次 FTS 表。
+      this.run(`DELETE FROM kw_fts WHERE rowid IN (
+        SELECT rowid FROM kw_fts WHERE ref_type='evidence' AND ref_id IN (SELECT evidence_id ${previous})
+      )`, ...coordinates);
+      this.run(`DELETE ${previous}`, ...coordinates);
     }
     const blocks = scene.body.split(/\n{2,}/).map((b) => b.trim()).filter((b) => b.length > 0);
     const effectiveBlocks = blocks.length > 0 ? blocks : scene.body.trim().length > 0 ? [scene.body.trim()] : [];

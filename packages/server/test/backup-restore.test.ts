@@ -3,7 +3,7 @@ import { test } from "node:test";
 import Database from "better-sqlite3";
 import { DomainStore } from "../src/store.js";
 import { SqliteKnowledgeService } from "../src/knowledge/index.js";
-import type { NovaBackup } from "../src/transfer.js";
+import { parseBackup, type NovaBackup } from "../src/transfer.js";
 
 function backupFixture(): NovaBackup {
   const project = { projectId: "project_old", title: "备份作品", premise: "验证恢复", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", activeBranchId: "branch_old", activeRouteId: "route_old" };
@@ -30,6 +30,50 @@ function backupFixture(): NovaBackup {
     authoringDraft: {}, workflows: [{}],
   } as unknown as NovaBackup;
 }
+
+test("backup scene and evidence budgets have independent errors", () => {
+  const backup = backupFixture();
+  assert.throws(() => parseBackup({ ...backup, scenes: new Array(20_001) }), /scenes.*20001.*20000/);
+  assert.throws(() => parseBackup({ ...backup, evidence: new Array(500_001) }), /evidence.*500001.*500000/);
+  assert.throws(() => parseBackup({ ...backup, evidence: [null] }), /证据 #1/);
+});
+
+test("restoring older whole-scene evidence preserves its historical words", () => {
+  const db = new Database(":memory:");
+  try {
+    const store = new DomainStore(db);
+    const knowledge = new SqliteKnowledgeService(db);
+    const backup = backupFixture();
+    const old = backup.evidence.find(entry => entry.evidenceId === "evidence_history")!;
+    old.blockId = "body";
+    old.quote = "旧稿还写着渡口。";
+    const restored = store.restoreBackup(backup);
+    const id = knowledge.listFacts(restored.project.projectId)[0]!.evidenceIds[1];
+    assert.equal(store.listKnowledgeEvidence(restored.project.projectId).find(entry => entry.evidenceId === id)?.quote, old.quote);
+  } finally { db.close(); }
+});
+
+test("backup POV prefers character identity and preserves a free-text narrator", () => {
+  const db = new Database(":memory:");
+  try {
+    const store = new DomainStore(db);
+    const knowledge = new SqliteKnowledgeService(db);
+    const backup = backupFixture();
+    const template = backup.scenes[0]!;
+    backup.scenes = ["小禾", "父亲", "全知叙述", "char_b"].map((pov, index) => ({ ...template, sceneId: index ? `more_${index}` : template.sceneId, pov, narrationOrder: index + 1 }));
+    const restored = store.restoreBackup(backup);
+    const characters = knowledge.listEntities(restored.project.projectId);
+    const [alias, name, free, id] = store.listScenes(restored.project.projectId);
+    assert.equal(alias?.pov, characters.find(person => person.name === "阿禾")?.entityId);
+    assert.equal(name?.pov, characters.find(person => person.name === "父亲")?.entityId);
+    assert.equal(id?.pov, name?.pov);
+    assert.equal(free?.pov, "全知叙述");
+    const before = store.listProjects().length;
+    backup.scenes[0]!.pov = "ent_0000000000000000";
+    assert.throws(() => store.restoreBackup(backup), /人物 ID 不在备份/);
+    assert.equal(store.listProjects().length, before);
+  } finally { db.close(); }
+});
 
 test("JSON backup restores a new project with remapped manuscript and knowledge references", () => {
   const db = new Database(":memory:");
