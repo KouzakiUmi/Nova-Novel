@@ -20,18 +20,19 @@ import { IconConstellation, IconCore, IconFacet, IconFolio, IconLens, IconNote, 
 import { useDialogKeyboard } from "./useDialogKeyboard";
 import { createManuscriptCounter, filterDirectory, indexDirectory } from "../lib/scene-directory";
 
-export type ViewId = "start" | "write" | "story" | "elements" | "context" | "notes" | "workflow" | "revisions" | "settings" | "notion";
+export type ViewId = "start" | "write" | "story" | "analysis" | "elements" | "context" | "notes" | "workflow" | "revisions" | "settings" | "notion";
 export type SaveStatus = "saved" | "dirty" | "saving" | "error";
 
 /** 日常创作直接可达；进阶工具默认收起，避免新用户面对一整排陌生入口。 */
 const primaryViews: ViewId[] = ["start", "write", "story", "notes"];
-const toolViews: ViewId[] = ["elements", "context", "workflow", "revisions"];
+const toolViews: ViewId[] = ["analysis", "elements", "context", "workflow", "revisions"];
 
 const navigation: Array<{ id: ViewId; label: string; hint: string; icon: (props: IconProps) => React.ReactElement }> = [
   { id: "start", label: "创作起步", hint: "从一句话开始", icon: IconSpark },
   { id: "write", label: "写作", hint: "正文与场景", icon: IconQuill },
   { id: "story", label: "故事", hint: "剧情与时间线", icon: IconConstellation },
   { id: "notes", label: "便签", hint: "想法与笔记", icon: IconNote },
+  { id: "analysis", label: "作品分析", hint: "篇幅、提及与原文引证", icon: IconLens },
   { id: "elements", label: "元素", hint: "人物、物品与规则", icon: IconFacet },
   { id: "context", label: "资料", hint: "证据与检索", icon: IconLens },
   { id: "workflow", label: "工作流", hint: "编排与运行", icon: IconOrbit },

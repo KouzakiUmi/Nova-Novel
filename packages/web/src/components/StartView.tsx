@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpenText,
+  ChartColumn,
   Check,
   ChevronDown,
   FileUp,
@@ -40,11 +41,12 @@ interface StartViewProps {
   onOpenGuide: () => void;
   onOpenScene: (sceneId: string) => void;
   onOpenStory: () => void;
+  onOpenAnalysis: () => void;
   onOpenImport: () => void;
   onRehearse: (request: GenerationRequest) => Promise<string>;
 }
 
-export function StartView({ snapshot, busy, aiReady, onGenerate, onGenerateExamples, onCreateProject, onOpenSettings, onSelection, onAdopt, onDirectWrite, onOpenGuide, onOpenScene, onOpenStory, onOpenImport, onRehearse }: StartViewProps) {
+export function StartView({ snapshot, busy, aiReady, onGenerate, onGenerateExamples, onCreateProject, onOpenSettings, onSelection, onAdopt, onDirectWrite, onOpenGuide, onOpenScene, onOpenStory, onOpenAnalysis, onOpenImport, onRehearse }: StartViewProps) {
   const [input, setInput] = useState(snapshot.activeProject.premise);
   const [creating, setCreating] = useState(false);
   const [editingCard, setEditingCard] = useState<string | null>(null);
@@ -114,6 +116,7 @@ export function StartView({ snapshot, busy, aiReady, onGenerate, onGenerateExamp
               <PenLine size={17} />{hasManuscript ? `继续写 · ${recentScene.title}` : `开始写 · ${recentScene.title}`}<ArrowUpRight size={16} />
             </button>
             <button className="button ghost" onClick={onOpenStory}><BookOpenText size={15} />看故事画布</button>
+            {hasManuscript && <button className="button ghost" onClick={onOpenAnalysis}><ChartColumn size={15} />分析已有正文</button>}
           </div>
         </section>
       )}

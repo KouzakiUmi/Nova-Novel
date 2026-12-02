@@ -26,6 +26,7 @@ import { GuidedWorkflowDialog } from "./components/GuidedWorkflowDialog";
 import { ProjectManagerDialog } from "./components/ProjectManagerDialog";
 import { ImportDialog } from "./components/ImportDialog";
 const ElementsView = lazy(() => import("./components/ElementsView").then(module => ({ default: module.ElementsView })));
+const ManuscriptAnalysisView = lazy(() => import("./components/ManuscriptAnalysisView"));
 const WorkflowView = lazy(() => import("./components/WorkflowView").then(module => ({ default: module.WorkflowView })));
 const StoryCanvas = lazy(() => import("./components/StoryCanvas").then(module => ({ default: module.StoryCanvas })));
 const SettingsView = lazy(() => import("./components/SettingsView").then(module => ({ default: module.SettingsView })));
@@ -40,6 +41,7 @@ export function App() {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const snapshotRef = useRef<WorkspaceSnapshot | null>(null);
   const [view, setView] = useState<ViewId>("start");
+  const [analysisOrigin, setAnalysisOrigin] = useState("");
   const [selectedSceneId, setSelectedSceneId] = useState<string>("");
   const [passageTarget, setPassageTarget] = useState<{ sceneId: string; projectId: string; passage: Passage } | null>(null);
   const [reading, setReading] = useState<{ origin: WritingLocation; returning: boolean } | null>(null);
@@ -196,6 +198,7 @@ export function App() {
       throw cause;
     }
     if (!commitSnapshot(next, token)) return;
+    setAnalysisOrigin("");
     setSelectedSceneId(next.scenes[0]?.sceneId ?? "");
     setSelectedElementId(next.elements[0]?.entityId ?? "");
     setGuideOpen(false);
@@ -372,6 +375,13 @@ export function App() {
     setReading(null);
     navigateToScene(sceneId, passage);
   };
+  const analysisScope = snapshot.activeProject.projectId + ":" + snapshot.activeProject.activeRouteId;
+  const openAnalysis = () => {
+    setReading(null);
+    if (view !== "write") { setView("analysis"); return; }
+    const activation = projectSeq.current;
+    void run(async () => { await flushPending(); if (activation === projectSeq.current) setView("analysis"); });
+  };
   const returnToWriting = () => {
     if (!reading) return;
     const { origin } = reading;
@@ -388,7 +398,7 @@ export function App() {
     <AppShell
       snapshot={snapshot}
       view={view}
-      onViewChange={next => { setReading(null); setView(next); }}
+      onViewChange={next => { if (next === "analysis") openAnalysis(); else { setAnalysisOrigin(""); setReading(null); setView(next); } }}
       focusMode={focusMode}
       onFocusMode={() => setFocusMode((value) => !value)}
       onOpenStart={() => setView("start")}
@@ -442,6 +452,7 @@ export function App() {
           onOpenGuide={() => setGuideOpen(true)}
           onOpenScene={openScene}
           onOpenStory={() => setView("story")}
+          onOpenAnalysis={openAnalysis}
           onOpenImport={() => setImportOpen(true)}
           onOpenSettings={() => setView("settings")}
           onRehearse={async (request) => {
@@ -464,6 +475,7 @@ export function App() {
           {...(draftsRef.current.get(draftKey(selectedScene)) ? { localDraft: draftsRef.current.get(draftKey(selectedScene))!.scene.body } : {})}
           focusMode={focusMode}
           onSelectScene={openScene}
+          {...(analysisOrigin === analysisScope ? { onReturnToAnalysis: openAnalysis } : {})}
           onReadPassage={(sceneId, passage, origin) => {
             setReading(previous => previous?.origin.projectId === origin.projectId && !previous.returning ? previous : { origin, returning: false });
             navigateToScene(sceneId, passage);
@@ -504,6 +516,11 @@ export function App() {
         />
       )}
       <Suspense fallback={<p className="quiet-empty" role="status">正在打开工作区…</p>}>
+      {(view === "analysis" || (view === "write" && analysisOrigin === analysisScope)) &&
+        <div className="analysis-workspace" hidden={view !== "analysis"}>
+          <ManuscriptAnalysisView key={analysisScope} snapshot={snapshot} onRefresh={refresh} onBeforeStart={flushPending}
+            onOpenScene={(sceneId, passage) => { setAnalysisOrigin(analysisScope); openScene(sceneId, passage); }} />
+        </div>}
       {view === "story" && (
         <StoryCanvas
           key={snapshot.activeProject.projectId}

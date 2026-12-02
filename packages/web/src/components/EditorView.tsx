@@ -59,6 +59,7 @@ interface EditorViewProps {
   onSelectScene: (sceneId: string, passage?: Passage) => void;
   onReadPassage: (sceneId: string, passage: Passage, origin: WritingLocation) => void;
   onReturnToWriting?: () => void;
+  onReturnToAnalysis?: () => void;
   restoreLocation?: WritingLocation;
   onLocationRestored: (exact: boolean) => void;
   passage?: Passage;
@@ -143,7 +144,7 @@ type SceneWritingIntent = keyof typeof SCENE_INTENTS;
 
 const SCENE_REVIEW_INTENT = "复盘当前场景，不改正文：开头人物追求什么或面对什么问题；结尾正文实际发生了什么结果或状态变化；若继续写下一场，人物可以作出什么决定。只依据正文明确支持的内容，不为迎合结构公式强造灾难、反转或变化。把正文未交代的因果与变化标为 unknown，把可选的表达建议标为 aesthetic，并在 summary 里用普通语言概括“结果与可能的下一步”。";
 
-export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectScene, onReadPassage, onReturnToWriting, restoreLocation, onLocationRestored, passage, onPassageOpened, onDirty, onSave, onGenerate, onProgress, onCancel, onOpenElement, onOpenReview, onOpenSettings, onChanged, onRegisterFlush, agentSettings, onSelectTaskModel }: EditorViewProps) {
+export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectScene, onReadPassage, onReturnToWriting, onReturnToAnalysis, restoreLocation, onLocationRestored, passage, onPassageOpened, onDirty, onSave, onGenerate, onProgress, onCancel, onOpenElement, onOpenReview, onOpenSettings, onChanged, onRegisterFlush, agentSettings, onSelectTaskModel }: EditorViewProps) {
   const [body, setBody] = useState(localDraft ?? scene.body);
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">(localDraft === undefined ? "saved" : "error");
   const [assistantTab, setAssistantTab] = useState<"assistant" | "context" | "scene" | "annotations" | "revision">("assistant");
@@ -492,6 +493,7 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
 
         {directoryOpen && <SceneDirectory {...directoryProps} onClose={() => setDirectoryOpen(false)} />}
         {onReturnToWriting && <div className="reading-return"><button className="button secondary small" onClick={onReturnToWriting}><Undo2 size={14} />返回写作处</button></div>}
+        {onReturnToAnalysis && <div className="reading-return"><button className="button secondary small" onClick={onReturnToAnalysis}><Undo2 size={14} />返回作品分析</button></div>}
         <div className="paper-scroll" ref={paperRef}>
           <article className="paper">
             <header className="scene-title-block">
