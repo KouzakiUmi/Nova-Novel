@@ -34,11 +34,13 @@ function promptSections(request: GenerationRequest, frozen: Frozen, isVisible: (
   const context = frozen.context;
   const scene = novel?.scene;
   const selection = novel?.selection;
+  const omitted = context.excluded.filter(item => item.reason === "scene_fact_selection" || item.reason === "scene_plan_selection");
+  const scopeNote = omitted.length ? "\n本场按相关性选取资料，账本或计划中还有其他记录。涉及具体人物、物件时可用 novel_get_element 或 novel_search 查证。" : "";
   const selectedCards = request.kind === "consistency" ? [] : selection?.cards.filter(card => isVisible(card.proposedFields) && selection.selectedCardRefs.some(ref => ref.cardId === card.cardId && ref.cardRevision === card.cardRevision)) ?? [];
   return [
     `【任务】\n${TASK_PROMPTS[request.kind]}\n作者本次要求：${request.input}`,
     `【作品与作者意图】\n作品：${novel?.project.title ?? request.projectId}\n构想：${novel?.project.premise ?? "（暂无）"}\n${lines(Object.entries(novel?.writingIntent ?? {}).map(([key, value]) => `${key}：${valueText(value)}`))}`,
-    `【作者设定／已确认事实】\n${lines(context.facts.map(fact => `${fact.subjectId} · ${fact.predicate}：${valueText(fact.value)}（${fact.semanticType}；来源 ${fact.sourceKind}）`))}`,
+    `【作者设定／已确认事实】\n${lines(context.facts.map(fact => `${fact.subjectId} · ${fact.predicate}：${valueText(fact.value)}（${fact.semanticType}；来源 ${fact.sourceKind}）`))}${scopeNote}`,
     `【原文证据】\n${lines(context.evidence.map(item => `[${item.evidenceId}] ${item.quote}`))}`,
     `【选定计划（拟发生，非既成事实）】\n${lines([...context.selectedPlans.map(item => item.text), ...selectedCards.map(card => `选择草稿（待采用）：${Object.entries(card.proposedFields).map(([key, value]) => `${({ action: "行动", motivation: "动机", obstacle: "阻碍", outcome: "结果", focus: "聚焦", tradeoff: "取舍" } as Record<string, string>)[key] ?? key}：${value}`).join("；")}`)])}`,
     `【锁定决定】\n${lines(selection?.lockedDecisions.map(item => item.text) ?? [])}`,

@@ -8,7 +8,8 @@ import type { GenerationRequest } from "@nova-novel/shared";
 import { createApp, SECURITY_HEADERS } from "./app.js";
 import { VolcengineService } from "./agent/volcengine/service.js";
 import { DomainStore } from "./store.js";
-import { SqliteKnowledgeService, parseStoryOrderFromTime } from "./knowledge/index.js";
+import { SqliteKnowledgeService } from "./knowledge/index.js";
+import { querySceneContext } from "./knowledge/scene-context.js";
 import { PersistentWorkflowService, type WorkflowHooks } from "./workflow/index.js";
 import { EmbeddedAgentHost } from "./agent/engine.js";
 import { GuidedOutlineService } from "./guide.js";
@@ -90,18 +91,14 @@ const hooks: WorkflowHooks = {
     const project = store.getProject(input.projectId);
     const branch = store.getBranch(project.activeBranchId);
     const scene = input.sceneId ? store.getScene(input.sceneId, branch.headRevisionId) : undefined;
-    const storyOrder = scene ? parseStoryOrderFromTime(scene.storyTime) : undefined;
-    const context = knowledge.queryContext({
+    const context = querySceneContext(knowledge, {
       projectId: input.projectId,
       branchId: branch.branchId,
       routeId: scene?.routeId ?? project.activeRouteId,
       revisionId: branch.headRevisionId,
       query: input.input,
       purpose: input.kind === "consistency" ? "fact_check" : "scene_writing",
-      ...(scene ? { narrationOrder: scene.narrationOrder } : {}),
-      ...(scene?.pov ? { povEntityId: scene.pov } : {}),
-      ...(storyOrder !== undefined ? { storyOrder } : {}),
-    });
+    }, scene, true);
     const receipt = store.beginGeneration(request, context);
     try {
       const result = await pi.generate({ task: receipt.task, request, systemContext: "" });

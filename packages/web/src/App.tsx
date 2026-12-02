@@ -11,6 +11,7 @@ import type {
   WorkspaceSnapshot,
 } from "@nova-novel/shared";
 import { api, ApiError } from "./lib/api";
+import type { Passage } from "./lib/passage";
 import { applyAppearance, readAppearance } from "./lib/appearance";
 import { AppShell, type SaveStatus, type ViewId } from "./components/AppShell";
 import { EditorView } from "./components/EditorView";
@@ -40,6 +41,7 @@ export function App() {
   const snapshotRef = useRef<WorkspaceSnapshot | null>(null);
   const [view, setView] = useState<ViewId>("start");
   const [selectedSceneId, setSelectedSceneId] = useState<string>("");
+  const [passageTarget, setPassageTarget] = useState<{ sceneId: string; projectId: string; passage: Passage } | null>(null);
   const [selectedElementId, setSelectedElementId] = useState<string>("");
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
@@ -358,7 +360,8 @@ export function App() {
     setView("write");
   };
 
-  const openScene = (sceneId: string) => {
+  const openScene = (sceneId: string, passage?: Passage) => {
+    setPassageTarget(passage ? { projectId: snapshot.activeProject.projectId, sceneId, passage } : null);
     setSelectedSceneId(sceneId);
     setView("write");
   };
@@ -442,7 +445,12 @@ export function App() {
           scene={selectedScene}
           {...(draftsRef.current.get(draftKey(selectedScene)) ? { localDraft: draftsRef.current.get(draftKey(selectedScene))!.scene.body } : {})}
           focusMode={focusMode}
-          onSelectScene={setSelectedSceneId}
+          onSelectScene={openScene}
+          {...(passageTarget?.projectId === selectedScene.projectId && passageTarget.sceneId === selectedScene.sceneId ? { passage: passageTarget.passage } : {})}
+          onPassageOpened={found => {
+            setPassageTarget(null);
+            if (!found) notify("已打开来源场景，当前正文中未定位到这段引文。", "error");
+          }}
           onDirty={retainDraft}
           onSave={async (scene) => {
             try {

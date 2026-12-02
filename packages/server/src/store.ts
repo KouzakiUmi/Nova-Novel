@@ -54,6 +54,15 @@ export interface ArtifactRecord<T = unknown> {
 
 const INTERACTION_KINDS = new Set(["suggestion-open", "candidate-presented", "candidate-dismiss", "candidate-accept", "candidate-revise", "candidate-reject", "review-open", "review-dismiss", "review-decided", "note-promoted", "scene-structure-saved", "scene-plan-saved", "element-created", "element-updated", "element-fact-added", "element-event-added", "element-fact-updated", "element-event-updated", "assist-applied"]);
 
+export function sceneBodyEvidence(scenes: readonly Scene[], revisionId: string): Evidence[] {
+  return scenes.filter(scene => scene.body.length > 0).map(scene => ({
+    evidenceId: `evidence_${sha256(`${revisionId}:${scene.sceneId}:${scene.body}`).slice(0, 24)}`, projectId: scene.projectId,
+    sourceRevisionId: revisionId, sceneId: scene.sceneId, blockId: "body", quote: scene.body,
+    contentHash: sha256(scene.body), sourceKind: "manuscript", routeId: scene.routeId,
+    narrationOrder: scene.narrationOrder,
+  }));
+}
+
 /** Owns the single writable connection; callers must not open competing writers. */
 export class DomainStore {
   constructor(public readonly db: Database.Database) {
@@ -342,12 +351,7 @@ export class DomainStore {
   getStoryGraph(projectId: string, revisionId?: string) { return this.getManifest(this.resolveRevision(projectId, revisionId)).storyGraph; }
   listEvidence(projectId: string, revisionId?: string): Evidence[] {
     const id = this.resolveRevision(projectId, revisionId);
-    return this.listScenes(projectId, id).filter(scene => scene.body.length > 0).map(scene => ({
-      evidenceId: `evidence_${sha256(`${id}:${scene.sceneId}:${scene.body}`).slice(0, 24)}`, projectId,
-      sourceRevisionId: id, sceneId: scene.sceneId, blockId: "body", quote: scene.body,
-      contentHash: sha256(scene.body), sourceKind: "manuscript", routeId: scene.routeId,
-      narrationOrder: scene.narrationOrder,
-    }));
+    return sceneBodyEvidence(this.getManifest(id).scenes, id);
   }
   listKnowledgeEvidence(projectId: string): Evidence[] {
     const table = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='kw_evidence'").get();
@@ -1059,7 +1063,7 @@ export class DomainStore {
     return record;
   }
   getTask(taskId: string): AgentTask { return this.taskRecord(taskId).task; }
-  listTasks(projectId: string): AgentTask[] { return this.jsonList<TaskRecord>("SELECT json FROM tasks WHERE project_id=? ORDER BY rowid DESC", projectId).map(record => record.task); }
+  listTasks(projectId: string): AgentTask[] { return this.jsonList<AgentTask>("SELECT json_extract(json, '$.task') AS json FROM tasks WHERE project_id=? ORDER BY rowid DESC", projectId); }
   findGeneration(idempotencyKey: string, request: GenerationRequest): GenerationReceipt | undefined {
     const record = this.json<TaskRecord>("SELECT json FROM tasks WHERE idempotency_key=?", idempotencyKey);
     if (!record) return undefined;

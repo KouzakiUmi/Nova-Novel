@@ -6,6 +6,7 @@ import { buildBuiltinDefinitions } from "../workflow/definitions.js";
 import type { KnowledgeService } from "../contracts.js";
 import type { DomainStore } from "../store.js";
 import { parseStoryOrderFromTime, SqliteKnowledgeService } from "../knowledge/index.js";
+import { scopeToScene } from "../knowledge/scene-context.js";
 import { DomainError } from "../domain.js";
 
 /**
@@ -28,17 +29,18 @@ export function novelTools(store: DomainStore, knowledge: KnowledgeService, task
   const frozenKnowledge = knowledge instanceof SqliteKnowledgeService ? new SqliteKnowledgeService(snapshotDb) : knowledge;
   const { project, scene, branchId, routeId } = novel;
   const storyOrder = scene ? parseStoryOrderFromTime(scene.storyTime) : undefined;
-  const query: ContextQuery = { projectId: project.projectId, branchId, routeId, revisionId: frozen.freeze.baseRevisionId, query: "", purpose: frozen.request.kind === "ideas" ? "planning" : frozen.request.kind === "consistency" ? "fact_check" : "scene_writing", ...(scene ? { narrationOrder: scene.narrationOrder, ...(scene.pov ? { povEntityId: scene.pov } : {}) } : {}), ...(storyOrder !== undefined ? { storyOrder } : {}) };
+  const baseQuery: ContextQuery = { projectId: project.projectId, branchId, routeId, revisionId: frozen.freeze.baseRevisionId, query: "", purpose: frozen.request.kind === "ideas" ? "planning" : frozen.request.kind === "consistency" ? "fact_check" : "scene_writing" };
   // Capture all tool data before the first await so edits during generation cannot move its boundary.
   const allEntities = frozenKnowledge.listEntities(project.projectId).filter(entity => entity.routeId === routeId && entity.reviewState === "confirmed");
-  const context = frozenKnowledge.queryContext({ ...query, query: allEntities.map(entity => entity.name).join(" ") });
+  const query = scene ? scopeToScene(baseQuery, scene, allEntities) : baseQuery;
+  const context = frozenKnowledge.queryContext(query);
   const factSubjects = new Set(context.facts.map(fact => fact.subjectId));
   const entities = allEntities.filter(entity => entity.type !== "secret" || factSubjects.has(entity.entityId));
   const hiddenNames = allEntities.filter(entity => entity.type === "secret" && !factSubjects.has(entity.entityId)).flatMap(entity => [entity.name, entity.entityId, ...entity.aliases]);
   const hasHidden = (value: unknown) => hiddenNames.some(name => name && JSON.stringify(value).includes(name));
   const scenes = store.listScenes(project.projectId, query.revisionId).filter(item => {
     const order = parseStoryOrderFromTime(item.storyTime);
-    return item.routeId === routeId && (!scene || item.narrationOrder <= scene.narrationOrder) && (storyOrder === undefined || order === undefined || order <= storyOrder);
+    return item.routeId === routeId && (!scene || (item.narrationOrder <= scene.narrationOrder && (order === undefined || (storyOrder !== undefined && order <= storyOrder))));
   });
   const chapters = store.listChapters(project.projectId, query.revisionId);
   const graph = store.getStoryGraph(project.projectId, query.revisionId);
@@ -82,7 +84,7 @@ export function novelTools(store: DomainStore, knowledge: KnowledgeService, task
       return result({ ...entity, facts: context.facts.filter(fact => fact.subjectId === entity.entityId) });
     } }),
     defineTool({ name: "novel_world_state", label: "读取世界状态", description: "读取冻结故事时点或更早时点的物品持有、位置与数量；可筛选元素 ID，不向未来查询。", parameters: Type.Object({ entityId: Type.Optional(Type.String()), storyOrder: Type.Optional(Type.Number()) }), async execute(_id, args) {
-      if (args.storyOrder !== undefined && storyOrder !== undefined && args.storyOrder > storyOrder) throw new Error("不能查询任务时点之后的世界状态");
+      if (scene && args.storyOrder !== undefined && (storyOrder === undefined || args.storyOrder > storyOrder)) throw new Error("不能查询任务时点之后的世界状态");
       const selectedState = args.storyOrder === undefined ? state : worldService.getWorldState?.(project.projectId, routeId, args.storyOrder, query.revisionId);
       const visible = new Set(entities.map(entity => entity.entityId));
       return result(selectedState ? { ...selectedState, entries: selectedState.entries.filter(entry => visible.has(entry.subjectId) && (!args.entityId || entry.subjectId === args.entityId)).map(entry => ({ ...entry, beliefs: entry.beliefs.filter(belief => belief.holderId === query.povEntityId), evidenceQuotes: entry.evidenceQuotes.filter(quote => context.evidence.some(evidence => evidence.quote === quote)) })).filter(entry => !hasHidden(entry)) } : { facts: context.facts.filter(fact => !args.entityId || fact.subjectId === args.entityId) });

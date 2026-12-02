@@ -1,0 +1,8 @@
+.element-backlinks { display: grid; gap: 12px; }
+.backlink-scene small, .element-backlinks nav { color: var(--muted); }
+.backlinks-filter { display: inline-flex; align-items: center; gap: 6px; width: fit-content; }
+.backlink-scene { padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.backlink-scene header, .element-backlinks nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.backlink-scene h3 { margin: 2px 0 8px; }
+.backlink-scene blockquote { margin: 4px 0; padding-left: 10px; border-left: 2px solid var(--line-strong); font-family: var(--manuscript-font); overflow-wrap: anywhere; white-space: pre-wrap; }
+.element-backlinks nav { justify-content: flex-end; }

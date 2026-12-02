@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import type { ContextQuery, Scene } from "@nova-novel/shared";
+import { querySceneContext } from "../src/knowledge/scene-context.js";
 import {
   SqliteKnowledgeService,
   tokenizeForFts,
@@ -799,6 +800,37 @@ test("限额一段时跳过更匹配的旧稿和未来原文，场景别名可�
   const bundle = kb.queryContext(baseQuery({ query: "继续写下一段", limit: 1, storyOrder: 800, narrationOrder: 800 }), ["墨客"]);
   assert.deepEqual(bundle.evidence.map(item => item.quote), [current.body]);
   assert.equal(bundle.evidence[0]?.sourceRevisionId, REVISION);
+});
+
+test("千条事实的写前回顾优先保留本场人物、关系与规则，核对资料可读完整账本", () => {
+  const kb = newService();
+  const add = (subjectId: string, value: string | { entityId: string }) => kb.addFact({
+    projectId: PROJECT, routeId: ROUTE, subjectId, predicate: "线索", value, semanticType: "world_fact", sourceKind: "author_setting", reviewState: "confirmed",
+  });
+  const entity = kb.addEntity({ projectId: PROJECT, routeId: ROUTE, name: "林雾", type: "character", sourceKind: "author_setting", reviewState: "confirmed" });
+  kb.addAlias(PROJECT, entity, "小林");
+  const rule = kb.addEntity({ projectId: PROJECT, routeId: ROUTE, name: "渡河规则", type: "rule", sourceKind: "author_setting", reviewState: "confirmed" });
+  for (let i = 0; i < 1000; i++) add("background_" + i, "遥远支线");
+  const expected = [add(rule, "过河要敲钟"), add(entity, "渡河人"), add("渡船", { entityId: entity })];
+  const scene = sceneOf({ sceneId: "current", summary: "小林来到渡口。", pov: "小林" });
+  for (let i = 0; i < 12; i++) kb.addPlan({ projectId: PROJECT, routeId: ROUTE, revisionId: REVISION, sceneId: "other_" + i, text: "另一场的计划" });
+  kb.addPlan({ projectId: PROJECT, routeId: ROUTE, revisionId: REVISION, sceneId: "current", text: "当面交接" });
+  const brief = querySceneContext(kb, baseQuery({}), scene, true);
+  assert.deepEqual(new Set(brief.facts.map(fact => fact.factId)), new Set(expected));
+  assert.deepEqual(brief.selectedPlans.map(plan => plan.text), ["当面交接"]);
+  assert.equal(brief.excluded.find(item => item.reason === "scene_fact_selection")?.count, 1000);
+  assert.equal(querySceneContext(kb, baseQuery({ purpose: "fact_check" }), scene, true).facts.length, 1003);
+});
+
+test("索引构建后才设置秘密别名，既有正文也遵守现在的角色知识边界", () => {
+  const kb = newService();
+  const scene = sceneOf({ storyTime: "1", narrationOrder: 1, body: "黑潮就是镇长。" });
+  kb.indexScene(scene, REVISION);
+  const secret = kb.addEntity({ projectId: PROJECT, routeId: ROUTE, type: "secret", name: "镇长真实身份", sourceKind: "author_setting", reviewState: "confirmed" });
+  kb.addAlias(PROJECT, secret, "黑潮");
+  const query = baseQuery({ query: "镇长", storyOrder: 1 });
+  assert.equal(kb.queryContext(query).evidence.length, 0);
+  assert.equal(kb.queryContext({ ...query, purpose: "planning" }).evidence[0]?.quote, scene.body);
 });
 
 test("新修订复用未变场景证据，正文或时空坐标变化时拒绝复用", () => {

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ElementDesignCard, ElementGuideSession, Entity, Evidence, FactAssertion, Scene, WorkspaceSnapshot, WorldEvent } from "@nova-novel/shared";
-import { ArrowLeft, ArrowRight, Box, Check, CheckCircle2, ChevronDown, Clock3, Compass, FileText, History, KeyRound, LoaderCircle, MapPin, Network, PenLine, Plus, RotateCcw, Search, Shield, Sparkles, UserRound, X } from "lucide-react";
+import type { ElementDesignCard, ElementGuideSession, Entity, FactAssertion, Scene, WorkspaceSnapshot, WorldEvent } from "@nova-novel/shared";
+import { ArrowLeft, ArrowRight, Box, Check, CheckCircle2, ChevronDown, Clock3, Compass, History, KeyRound, LoaderCircle, MapPin, Network, PenLine, Plus, RotateCcw, Search, Shield, Sparkles, UserRound, X } from "lucide-react";
 import { Badge, EmptyState } from "./UI";
 import { CharacterArcPanel } from "./CharacterArcPanel";
+import { ElementBacklinks } from "./ElementBacklinks";
 import { api } from "../lib/api";
 
 const typeNames: Record<Entity["type"], string> = {
@@ -36,7 +37,7 @@ export function ElementsView({
   snapshot: WorkspaceSnapshot;
   selectedElementId: string;
   onSelect: (id: string) => void;
-  onOpenScene: (id: string) => void;
+  onOpenScene: (id: string, passage?: { quote: string; blockId?: string }) => void;
   onChanged: () => Promise<unknown>;
 }) {
   const [filter, setFilter] = useState<"all" | Entity["type"]>("all");
@@ -111,8 +112,7 @@ export function ElementsView({
   const events = selected
     ? snapshot.events.filter((event) => event.subjectId === selected.entityId).sort((a, b) => a.storyOrder - b.storyOrder)
     : [];
-  const evidenceIds = new Set([...facts.flatMap((fact) => fact.evidenceIds), ...events.flatMap((event) => event.evidenceIds)]);
-  const evidence = snapshot.evidence.filter((item) => evidenceIds.has(item.evidenceId));
+  const revisionId = snapshot.branches.find(branch => branch.branchId === snapshot.activeProject.activeBranchId)?.headRevisionId;
   const timeScene = snapshot.scenes.find((scene) => scene.sceneId === timeSceneId);
 
   const createElement = async () => {
@@ -927,7 +927,7 @@ export function ElementsView({
                     { id: "overview", label: "概览" },
                     { id: "relations", label: "关系" },
                     { id: "timeline", label: "时间线与知情边界" },
-                    { id: "evidence", label: `出场证据 ${evidence.length}` },
+                    { id: "evidence", label: "正文反链" },
                     { id: "history", label: "修改历史" },
                   ] as const
                 ).map((item) => (
@@ -1168,8 +1168,8 @@ export function ElementsView({
                     <EntityTimeline events={events} scenes={snapshot.scenes} onOpenScene={onOpenScene} onEdit={startEventEdit} onToggle={toggleEvent} busy={busy} />
                   </>
                 )}
-                {tab === "evidence" && (
-                  <EvidenceList evidence={evidence} scenes={snapshot.scenes} onOpenScene={onOpenScene} />
+                {tab === "evidence" && revisionId && (
+                  <ElementBacklinks key={`${selected.entityId}:${revisionId}`} entityId={selected.entityId} projectId={snapshot.activeProject.projectId} revisionId={revisionId} onOpenScene={onOpenScene} onRefresh={onChanged} />
                 )}
                 {tab === "history" && (
                   <div className="history-panel">
@@ -1389,38 +1389,6 @@ function EntityTimeline({
         </article>
       ))}
       {!events.length && <p className="quiet-empty">还没有状态变化记录。</p>}
-    </div>
-  );
-}
-
-function EvidenceList({
-  evidence,
-  scenes,
-  onOpenScene,
-}: {
-  evidence: Evidence[];
-  scenes: Scene[];
-  onOpenScene: (id: string) => void;
-}) {
-  return (
-    <div className="evidence-list">
-      {evidence.map((item) => (
-        <article key={item.evidenceId}>
-          <FileText size={17} />
-          <blockquote>{item.quote}</blockquote>
-          <div>
-            <Badge>{item.sourceKind}</Badge>
-            <span>{item.sourceRevisionId.slice(0, 12)}</span>
-            {item.sceneId && (
-              <button className="text-button" onClick={() => onOpenScene(item.sceneId!)}>
-                {scenes.find((scene) => scene.sceneId === item.sceneId)?.title ?? "查看原文"}
-                <ArrowRight size={13} />
-              </button>
-            )}
-          </div>
-        </article>
-      ))}
-      {!evidence.length && <p className="quiet-empty">作者直接设定可以没有正文锚点；这里不会虚构引用。</p>}
     </div>
   );
 }

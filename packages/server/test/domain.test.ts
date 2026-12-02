@@ -11,6 +11,8 @@ import type { KnowledgeService, PiHost, WorkflowService } from "../src/contracts
 import { createApp } from "../src/app.js";
 import { DomainError, EXAMPLE_IDEAS } from "../src/domain.js";
 import { DomainStore } from "../src/store.js";
+import { SqliteKnowledgeService } from "../src/knowledge/index.js";
+import type { NovaBackup } from "../src/transfer.js";
 import { sha256 } from "../src/utils.js";
 
 function fixture() {
@@ -261,6 +263,57 @@ async function start(server: Server): Promise<string> {
   return `http://127.0.0.1:${address.port}`;
 }
 async function stop(server: Server): Promise<void> { server.closeIdleConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+
+test("bootstrap reads one current manifest and valid evidence, while backup retains cited history", async t => {
+  const f = fixture();
+  const knowledge = new SqliteKnowledgeService(f.db);
+  const server = createApp({ ...services(f.store), knowledge });
+  try {
+    const base = await start(server);
+    const projectId = f.project.projectId;
+    const routeId = f.project.activeRouteId;
+    const oldScene = f.store.listScenes(projectId)[0]!;
+    assert.ok(oldScene.pov);
+    knowledge.addEntity({ projectId, routeId, type: "character", name: oldScene.pov, sourceKind: "author_setting", reviewState: "confirmed" });
+    knowledge.indexScene(oldScene, oldScene.baseRevisionId);
+    const stale = knowledge.listSceneEvidence(projectId, oldScene.sceneId, oldScene.baseRevisionId)[0]!;
+    const changed = f.store.saveScene(oldScene.sceneId, { baseRevisionId: oldScene.baseRevisionId, body: "第一页。\n\n第二页。" }).scene;
+    knowledge.indexScene(changed, changed.baseRevisionId);
+    const [cited, uncited] = knowledge.listSceneEvidence(projectId, changed.sceneId, changed.baseRevisionId);
+    assert.ok(cited && uncited);
+    const setting = knowledge.addEvidence({ projectId, routeId, sourceKind: "author_setting", sourceRevisionId: oldScene.baseRevisionId, quote: "作者手记" });
+    const subjectId = knowledge.addEntity({ projectId, routeId, type: "item", name: "钥匙", sourceKind: "author_setting", reviewState: "confirmed" });
+    knowledge.addFact({ projectId, routeId, subjectId, predicate: "color", value: "金色", semanticType: "world_fact", sourceKind: "author_setting", reviewState: "confirmed", evidenceIds: [cited.evidenceId, stale.evidenceId] });
+    const renamed = f.store.saveScene(changed.sceneId, { baseRevisionId: changed.baseRevisionId, patch: { title: "新标题" } }).scene;
+    knowledge.beginRevisionIndex(projectId, renamed.baseRevisionId, [renamed.sceneId]);
+    assert.ok(knowledge.reuseSceneIndex(renamed, renamed.baseRevisionId, changed.baseRevisionId));
+    const readManifest = t.mock.method(f.store, "getManifest");
+    const bootstrap = async () => {
+      const response = await fetch(`${base}/api/bootstrap?projectId=${projectId}`);
+      assert.equal(response.status, 200);
+      return await response.json() as WorkspaceSnapshot;
+    };
+    const inherited = await bootstrap();
+    assert.equal(readManifest.mock.callCount(), 1);
+    assert.deepEqual(new Set(inherited.evidence.map(e => e.evidenceId)), new Set([cited.evidenceId, uncited.evidenceId, setting]));
+    assert.equal(inherited.storyGraph.revisionId, renamed.baseRevisionId);
+
+    knowledge.indexScene(renamed, renamed.baseRevisionId);
+    const rebuilt = await bootstrap();
+    assert.equal(readManifest.mock.callCount(), 2);
+    assert.equal(rebuilt.evidence.filter(e => e.sourceRevisionId === renamed.baseRevisionId).length, 2);
+    assert.ok(rebuilt.evidence.some(e => e.evidenceId === cited.evidenceId));
+    assert.ok(!rebuilt.evidence.some(e => e.evidenceId === uncited.evidenceId || e.evidenceId === stale.evidenceId));
+    const backup = await (await fetch(`${base}/api/export/backup?projectId=${projectId}`)).json() as NovaBackup;
+    assert.ok(backup.evidence.some(e => e.evidenceId === stale.evidenceId));
+    const restored = f.store.restoreBackup(backup);
+    assert.equal(knowledge.listFacts(restored.project.projectId)[0]?.evidenceIds.length, 2);
+
+    f.db.prepare("DELETE FROM kw_revision_indexes WHERE revision_id=?").run(renamed.baseRevisionId);
+    const legacy = await bootstrap();
+    assert.deepEqual(new Set(legacy.evidence.map(e => e.evidenceId)), new Set(rebuilt.evidence.map(e => e.evidenceId)));
+  } finally { await stop(server); f.close(); }
+});
 
 test("HTTP revision preview returns the selected immutable scene content", async () => {
   const f = fixture();

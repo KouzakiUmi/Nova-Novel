@@ -1,4 +1,5 @@
 export * from "./manuscript.js";
+export type { ElementBacklink, ElementBacklinkPage } from "./element-backlinks.js";
 export * from "./next-action.js";
 export * from "./revision-insights.js";
 export * from "./notion-copilot.js";
@@ -205,6 +206,8 @@ export interface ContextQuery {
   sceneId?: Id;
   query: string;
   purpose: "planning" | "scene_writing" | "fact_check" | "reader_check";
+  /** 额外召回本场关联元素的名称与别名；宿主从场景推导。 */
+  includeSceneReferences?: boolean;
   povEntityId?: Id;
   storyOrder?: number;
   narrationOrder?: number;

@@ -42,6 +42,8 @@ import { RevisionPanel } from "./RevisionPanel";
 import { api } from "../lib/api";
 import { WritingModelPicker } from "./WritingModelPicker";
 import { SceneDirectory } from "./SceneDirectory";
+import { SceneBrief } from "./SceneBrief";
+import { selectPassage, type Passage } from "../lib/passage";
 import { readAppearance } from "../lib/appearance";
 
 interface GenerationHandle {
@@ -54,7 +56,9 @@ interface EditorViewProps {
   scene: Scene;
   localDraft?: string;
   focusMode: boolean;
-  onSelectScene: (sceneId: string) => void;
+  onSelectScene: (sceneId: string, passage?: Passage) => void;
+  passage?: Passage;
+  onPassageOpened: (found: boolean) => void;
   onDirty: (scene: Scene) => void;
   onSave: (scene: Scene) => Promise<void>;
   onGenerate: (request: GenerationRequest) => GenerationHandle;
@@ -135,7 +139,7 @@ type SceneWritingIntent = keyof typeof SCENE_INTENTS;
 
 const SCENE_REVIEW_INTENT = "复盘当前场景，不改正文：开头人物追求什么或面对什么问题；结尾正文实际发生了什么结果或状态变化；若继续写下一场，人物可以作出什么决定。只依据正文明确支持的内容，不为迎合结构公式强造灾难、反转或变化。把正文未交代的因果与变化标为 unknown，把可选的表达建议标为 aesthetic，并在 summary 里用普通语言概括“结果与可能的下一步”。";
 
-export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectScene, onDirty, onSave, onGenerate, onProgress, onCancel, onOpenElement, onOpenReview, onOpenSettings, onChanged, onRegisterFlush, agentSettings, onSelectTaskModel }: EditorViewProps) {
+export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectScene, passage, onPassageOpened, onDirty, onSave, onGenerate, onProgress, onCancel, onOpenElement, onOpenReview, onOpenSettings, onChanged, onRegisterFlush, agentSettings, onSelectTaskModel }: EditorViewProps) {
   const [body, setBody] = useState(localDraft ?? scene.body);
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">(localDraft === undefined ? "saved" : "error");
   const [assistantTab, setAssistantTab] = useState<"assistant" | "context" | "scene" | "annotations" | "revision">("assistant");
@@ -187,6 +191,10 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
       onDirty({ ...sceneRef.current, body: text });
     },
   });
+
+  useEffect(() => {
+    if (editor && passage) onPassageOpened(selectPassage(editor, scene.sceneId, passage));
+  }, [editor, passage, scene.sceneId, onPassageOpened]);
 
   const editorState = useEditorState({
     editor,
@@ -600,7 +608,7 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
                   <button className="button ghost small" onClick={() => setCompare((value) => !value)}><Columns2 size={14} />{compare ? "收起比较" : "比较原文"}</button>
                   <button className="button ghost small" disabled={!lastRequest || Boolean(running)} onClick={() => lastRequest && void generate(lastRequest)}><WandSparkles size={14} />再试一稿</button>
                 </div>
-                <p className="candidate-provenance"><LibraryBig size={12} />{lastRequest?.label ?? "候选"} · 使用 {relatedEvidence.length} 条原文证据 · {entities.length} 个场景元素 · 主稿 {scene.baseRevisionId.slice(0, 12)}</p>
+                <p className="candidate-provenance"><LibraryBig size={12} />{lastRequest?.label ?? "候选"} · {scene.title}</p>
               </section>
             )}
           </article>
@@ -615,7 +623,7 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
 
       {rightOpen && !focusMode && (
         <aside className="assistant-sidebar">
-          <div className="assistant-tabs" role="tablist"><button className={assistantTab === "assistant" ? "active" : ""} onClick={() => setAssistantTab("assistant")}>助手</button><button className={assistantTab === "context" ? "active" : ""} onClick={() => setAssistantTab("context")}>上下文 <span>{relatedEvidence.length}</span></button><button className={assistantTab === "scene" ? "active" : ""} onClick={() => setAssistantTab("scene")}>场景卡</button><button className={assistantTab === "annotations" ? "active" : ""} onClick={() => setAssistantTab("annotations")}>批注</button><button className={assistantTab === "revision" ? "active" : ""} onClick={() => setAssistantTab("revision")}>修订</button></div>
+          <div className="assistant-tabs" role="tablist"><button className={assistantTab === "assistant" ? "active" : ""} onClick={() => setAssistantTab("assistant")}>助手</button><button className={assistantTab === "context" ? "active" : ""} onClick={() => setAssistantTab("context")}>写前回顾</button><button className={assistantTab === "scene" ? "active" : ""} onClick={() => setAssistantTab("scene")}>场景卡</button><button className={assistantTab === "annotations" ? "active" : ""} onClick={() => setAssistantTab("annotations")}>批注</button><button className={assistantTab === "revision" ? "active" : ""} onClick={() => setAssistantTab("revision")}>修订</button></div>
           {assistantTab === "assistant" && (
             <div className="assistant-content">
               <div className="assistant-intro"><span className="assistant-mark"><Sparkles size={18} /></span><div><strong>写作搭档</strong><p>基于这一场，帮你往下走。</p></div></div>
@@ -667,8 +675,8 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
                 />
               )}
               <div className="assistant-divider"><span>本场写作依据</span></div>
-              <section className="context-group"><div className="context-group-title"><ChevronDown size={13} /><strong>必须遵守</strong><span>{entities.length + 1}</span></div><div className="constraint-card"><BookOpen size={15} /><div><strong>选定计划 · 拟发生</strong><p>{scene.goal || scene.summary || "由当前正文继续发展"}</p></div></div>{entities.slice(0, 2).map((entity) => <button className="entity-context-row" key={entity.entityId} onClick={() => onOpenElement(entity.entityId)}><span className={`entity-glyph ${entity.type}`}>{entity.name.slice(0, 1)}</span><span><strong>{entity.name}</strong><small>{entity.summary}</small></span><ChevronRight size={13} /></button>)}</section>
-              <section className="context-group"><div className="context-group-title"><ChevronDown size={13} /><strong>原文证据</strong><span>{relatedEvidence.length}</span></div>{relatedEvidence.length ? relatedEvidence.slice(0, 2).map((item) => <blockquote key={item.evidenceId}>{item.quote}<cite>{item.sourceKind === "manuscript" ? "已采用正文" : "作者设定"} · {item.sourceRevisionId.slice(0, 8)}</cite></blockquote>) : <p className="quiet-empty">新场景还没有额外检索证据，将优先使用你的输入与计划。</p>}</section>
+              <section className="context-group"><div className="context-group-title"><ChevronDown size={13} /><strong>本场计划与关联元素</strong><span>{entities.length + 1}</span></div><div className="constraint-card"><BookOpen size={15} /><div><strong>选定计划 · 拟发生</strong><p>{scene.goal || scene.summary || "由当前正文继续发展"}</p></div></div>{entities.slice(0, 2).map((entity) => <button className="entity-context-row" key={entity.entityId} onClick={() => onOpenElement(entity.entityId)}><span className={`entity-glyph ${entity.type}`}>{entity.name.slice(0, 1)}</span><span><strong>{entity.name}</strong><small>{entity.summary}</small></span><ChevronRight size={13} /></button>)}</section>
+              <section className="context-group"><div className="context-group-title"><ChevronDown size={13} /><strong>本场原文摘录</strong></div>{relatedEvidence.length ? relatedEvidence.slice(0, 2).map((item) => <blockquote key={item.evidenceId}>{item.quote}<cite>{item.sourceKind === "manuscript" ? "已采用正文" : "作者设定"} · {item.sourceRevisionId.slice(0, 8)}</cite></blockquote>) : <p className="quiet-empty">本场暂无已索引的原文。</p>}</section>
               {taskNote && <p className="task-note"><Sparkles size={13} />{taskNote}</p>}
               <div className="assistant-spacer" />
               <div className="agent-note"><span className={`status-dot ${aiReady ? "online" : ""}`} /><p>{aiReady ? "内置 AI 搭档 · 模型按任务分配，可在“模型与服务”调整" : "尚未接入模型；写作、保存与版本功能可正常使用"}</p></div>
@@ -676,7 +684,7 @@ export function EditorView({ snapshot, scene, localDraft, focusMode, onSelectSce
               {!promptOpen && <button className="assistant-input" onClick={() => setPromptOpen(true)}><span>{prompt.trim() || "说说这场戏还需要什么…"}</span><Send size={15} /></button>}
             </div>
           )}
-          {assistantTab === "context" && <ContextPanel snapshot={snapshot} scene={scene} />}
+          {assistantTab === "context" && <SceneBrief key={scene.baseRevisionId} snapshot={snapshot} scene={scene} onOpenScene={onSelectScene} />}
           {assistantTab === "scene" && <ScenePanel key={scene.sceneId} scene={scene} onSave={(changes) => onSave({ ...changes, body: bodyRef.current })} />}
           {assistantTab === "annotations" && <AnnotationPanel key={scene.sceneId} snapshot={snapshot} scene={scene} body={body} {...(annotationDraft ? { draftRange: annotationDraft } : {})} onClearDraft={() => setAnnotationDraft(null)} onChanged={onChanged} />}
           {assistantTab === "revision" && <RevisionPanel key={scene.sceneId} snapshot={snapshot} scene={scene} body={body} hasSelection={Boolean(editorState?.hasSelection)} onSceneSave={(changes) => onSave({ ...changes, body: bodyRef.current })} onGenerate={generate} onPolish={polishSelection} onOpenAnnotations={() => setAssistantTab("annotations")} onTaskNote={setTaskNote} />}
@@ -789,11 +797,6 @@ function ExtractionReview({
 
 function toolLabel(name: string): string {
   return ({ novel_search: "资料检索", novel_get_scene: "场景", novel_list_elements: "元素列表", novel_get_element: "元素详情", novel_world_state: "世界状态" } as Record<string, string>)[name] ?? name;
-}
-
-function ContextPanel({ snapshot, scene }: { snapshot: WorkspaceSnapshot; scene: Scene }) {
-  const evidence = snapshot.evidence.filter((item) => !item.sceneId || item.sceneId === scene.sceneId);
-  return <div className="side-panel-content"><p className="eyebrow">VISIBLE TO THIS TASK</p><h3>这次生成能看到什么</h3><p className="panel-description">先按主稿、故事路线与人物知识边界过滤，再选择原文。候选不会混进事实清单。</p><div className="context-summary"><span><strong>{snapshot.facts.length}</strong>已确认事实</span><span><strong>{evidence.length}</strong>原文证据</span></div>{evidence.map((item) => <blockquote key={item.evidenceId}>{item.quote}<cite>{item.sourceKind} · {item.sourceRevisionId.slice(0, 10)}</cite></blockquote>)}{!evidence.length && <p className="quiet-empty">暂无历史证据。这是正常的新故事状态。</p>}</div>;
 }
 
 export function ScenePanel({ scene, onSave }: { scene: Scene; onSave: (scene: Scene) => Promise<void> }) {

@@ -7,9 +7,11 @@ import type {
 } from "@nova-novel/shared";
 import type { KnowledgeService, PiHost, WorkflowService } from "./contracts.js";
 import { DomainError, EXAMPLE_IDEAS, requiredString, versionNumber } from "./domain.js";
-import { DomainStore, type ChangeSetInput } from "./store.js";
+import { DomainStore, sceneBodyEvidence, type ChangeSetInput } from "./store.js";
+import { readElementBacklinks } from "./element-backlinks.js";
 import { newId, stableHash } from "./utils.js";
 import { parseStoryOrderFromTime } from "./knowledge/index.js";
+import { querySceneContext } from "./knowledge/scene-context.js";
 import type { GuidedOutlineService } from "./guide.js";
 import type { GuidedWorkflowService } from "./workflow-guide.js";
 import { CreativeAssistService, ElementGuideService } from "./assist.js";
@@ -113,31 +115,37 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
   const appearanceDir = pi.settings?.view().dataDir ?? process.env.NOVA_NOVEL_DATA_DIR ?? resolve(process.cwd(), "data");
   const ingest = new IngestRunner(store, assist, ingestDir ?? resolve(appearanceDir, "ingest", "runs"), indexRevision);
   const notion = providedNotion ?? new NotionCopilotPlugin(appearanceDir);
-  function snapshot(projectId?: string): WorkspaceSnapshot {
+  function snapshot(projectId?: string, evidenceScope: "current" | "backup" = "current"): WorkspaceSnapshot {
     const project = store.getProject(projectId);
     const branch = store.getBranch(project.activeBranchId);
     const guided = guide?.current(project.projectId);
     const guidedWorkflow = workflowGuide?.current(project.projectId);
     const guidedElement = elementGuide?.current(project.projectId);
+    const manifest = store.getManifest(branch.headRevisionId);
+    const projects = store.listProjects(true);
+    const facts = knowledge.listFacts(project.projectId);
+    const events = knowledge.listEvents(project.projectId);
+    const evidence = evidenceScope === "backup"
+      ? store.listKnowledgeEvidence(project.projectId)
+      : knowledge.listRevisionEvidence?.(project.projectId, branch.headRevisionId, new Set([...facts, ...events].flatMap(item => item.evidenceIds)))
+        ?? sceneBodyEvidence(manifest.scenes, branch.headRevisionId);
     return {
-      projects: store.listProjects(), archivedProjects: store.listProjects(true).filter(item => item.archivedAt), activeProject: project, branches: store.listBranches(project.projectId), routes: store.listRoutes(project.projectId),
-      chapters: store.listChapters(project.projectId, branch.headRevisionId), scenes: store.listScenes(project.projectId, branch.headRevisionId), notes: store.listNotes(project.projectId), annotations: store.listAnnotations(project.projectId), characterArcs: store.listCharacterArcs(project.projectId),
-      elements: knowledge.listEntities(project.projectId), facts: knowledge.listFacts(project.projectId), events: knowledge.listEvents(project.projectId),
-      evidence: store.listKnowledgeEvidence(project.projectId), authoringDraft: store.getAuthoringDraft(project.projectId),
+      projects: projects.filter(item => !item.archivedAt), archivedProjects: projects.filter(item => item.archivedAt), activeProject: project, branches: store.listBranches(project.projectId), routes: store.listRoutes(project.projectId),
+      chapters: manifest.chapters, scenes: manifest.scenes, notes: store.listNotes(project.projectId), annotations: store.listAnnotations(project.projectId), characterArcs: store.listCharacterArcs(project.projectId),
+      elements: knowledge.listEntities(project.projectId), facts, events,
+      evidence, authoringDraft: store.getAuthoringDraft(project.projectId),
       revisions: store.listRevisions(project.projectId), workflows: workflow.listDefinitions(), workflowRuns: workflow.listRuns(project.projectId),
-      storyGraph: store.getStoryGraph(project.projectId, branch.headRevisionId), tasks: store.listTasks(project.projectId), connection: pi.getConnection(),
+      storyGraph: manifest.storyGraph, tasks: store.listTasks(project.projectId), connection: pi.getConnection(),
       ...(guided ? { guide: guided } : {}),
       ...(guidedWorkflow ? { workflowGuide: guidedWorkflow } : {}),
       ...(guidedElement ? { elementGuide: guidedElement } : {}),
     };
   }
-  function queryFor(request: GenerationRequest): ContextQuery {
+  function contextFor(request: GenerationRequest) {
     const project = store.getProject(request.projectId);
     const branch = store.getBranch(project.activeBranchId);
     const scene = request.sceneId ? store.getScene(request.sceneId, branch.headRevisionId) : undefined;
-    const storyOrder = scene ? parseStoryOrderFromTime(scene.storyTime) : undefined;
-    const povEntityId = scene?.pov ? knowledge.listEntities(project.projectId).find(entity => entity.entityId === scene.pov || entity.name === scene.pov || entity.aliases.includes(scene.pov!))?.entityId : undefined;
-    return { projectId: project.projectId, branchId: branch.branchId, routeId: scene?.routeId ?? project.activeRouteId, revisionId: branch.headRevisionId, query: request.input, purpose: request.kind === "consistency" ? "fact_check" : request.kind === "ideas" ? "planning" : "scene_writing", ...(scene ? { narrationOrder: scene.narrationOrder, ...(povEntityId ? { povEntityId } : {}) } : {}), ...(storyOrder !== undefined ? { storyOrder } : {}) };
+    return querySceneContext(knowledge, { projectId: project.projectId, branchId: branch.branchId, routeId: scene?.routeId ?? project.activeRouteId, revisionId: branch.headRevisionId, query: request.input, purpose: request.kind === "consistency" ? "fact_check" : request.kind === "ideas" ? "planning" : "scene_writing" }, scene, true);
   }
   function indexRevision(projectId: string, revisionId: string, forceSceneIds: ReadonlySet<string> = new Set()): void {
     // Indexing is derived: a failed rebuild must not undo a durable author save.
@@ -162,7 +170,7 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     if (request.kind === "polish" && (!request.range || !request.range.baseText.trim())) throw new DomainError(400, "SELECTION_REQUIRED", "请先选中需要推敲的文字");
     const previous = store.findGeneration(request.idempotencyKey, request);
     if (previous) return previous;
-    const receipt = store.beginGeneration(request, knowledge.queryContext(queryFor(request)));
+    const receipt = store.beginGeneration(request, contextFor(request));
     const taskId = receipt.task.taskId;
     try {
       if (request.reuseOfArtifactId) {
@@ -202,9 +210,16 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     }
     if (method === "GET" && path === "/api/appearance") { json(response, 200, readAppearanceSettings(appearanceDir)); return; }
     if (method === "GET" && path === "/api/health") { json(response, 200, { ok: true, storage: "sqlite", connection: pi.getConnection() }); return; }
+    const backlinks = path.match(/^\/api\/elements\/([^/]+)\/backlinks$/);
+    if (method === "GET" && backlinks) {
+      json(response, 200, readElementBacklinks(store, requiredString(url.searchParams.get("projectId"), "projectId"),
+        decodeURIComponent(backlinks[1]!), requiredString(url.searchParams.get("revisionId"), "revisionId"),
+        Number(url.searchParams.get("cursor") ?? 0), url.searchParams.get("cited") === "1"));
+      return;
+    }
     if (method === "GET" && path === "/api/bootstrap") { json(response, 200, snapshot(url.searchParams.get("projectId") ?? undefined)); return; }
     if (method === "GET" && path === "/api/export/markdown") { const projectId = requiredString(url.searchParams.get("projectId"), "projectId"); response.writeHead(200, { "Content-Type": "text/markdown; charset=utf-8", "Content-Disposition": `attachment; filename="nova-novel-${projectId}.md"`, "Cache-Control": "no-store" }); response.end(exportMarkdown(snapshot(projectId))); return; }
-    if (method === "GET" && path === "/api/export/backup") { const projectId = requiredString(url.searchParams.get("projectId"), "projectId"); response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="nova-novel-${projectId}.json"`, "Cache-Control": "no-store" }); response.end(JSON.stringify(exportBackup(snapshot(projectId)), null, 2)); return; }
+    if (method === "GET" && path === "/api/export/backup") { const projectId = requiredString(url.searchParams.get("projectId"), "projectId"); response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="nova-novel-${projectId}.json"`, "Cache-Control": "no-store" }); response.end(JSON.stringify(exportBackup(snapshot(projectId, "backup")), null, 2)); return; }
     if (path === "/api/events" && method === "GET" && url.searchParams.has("projectId")) { json(response, 200, { events: store.listInteractionEvents(requiredString(url.searchParams.get("projectId"), "projectId"), Number(url.searchParams.get("cursor") ?? 0), Number(url.searchParams.get("limit") ?? 200)) }); return; }
     if (path === "/api/events/export" && method === "GET") { const projectId = requiredString(url.searchParams.get("projectId"), "projectId"); response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="nova-novel-interactions-${projectId}.json"`, "Cache-Control": "no-store" }); response.end(JSON.stringify({ format: "nova-novel-interactions/1", events: store.listAllInteractionEvents(projectId) }, null, 2)); return; }
     if (path === "/api/notes" && method === "GET") { json(response, 200, { notes: store.listNotes(requiredString(url.searchParams.get("projectId"), "projectId")) }); return; }
@@ -814,7 +829,7 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
         if (existing.task.state === "failed" || existing.task.state === "interrupted") throw new DomainError(502, "IDEAS_FAILED", existing.task.error ?? "点子生成未完成");
         json(response, 200, { draft: store.getSelection(draft.draftId), receipt: existing }); return;
       }
-      const receipt = store.beginGeneration(generation, knowledge.queryContext(queryFor(generation)));
+      const receipt = store.beginGeneration(generation, contextFor(generation));
       try {
         let fields: IdeaCardFields[];
         let metadata: { sessionId?: string; leafId?: string } | undefined;
@@ -894,20 +909,12 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
       if (branch.projectId !== projectId || store.getRevision(revisionId).projectId !== projectId || !store.listRoutes(projectId).some(route => route.routeId === routeId)) throw new DomainError(400, "SCOPE_MISMATCH", "检索范围不属于此作品");
       store.assertRevisionOnBranch(projectId, branch.branchId, revisionId);
       if (!["planning", "scene_writing", "fact_check", "reader_check"].includes(String(input.purpose)) || typeof input.query !== "string") throw new DomainError(400, "INVALID_INPUT", "检索用途或文字无效");
-      let contextQuery = input as unknown as ContextQuery;
+      const contextQuery = input as unknown as ContextQuery;
       if (input.sceneId !== undefined) {
         const scene = store.getScene(requiredString(input.sceneId, "sceneId"), revisionId);
         if (scene.projectId !== projectId || scene.routeId !== routeId) throw new DomainError(400, "SCOPE_MISMATCH", "场景不属于此检索范围");
-        const povEntityId = scene.pov ? knowledge.listEntities(projectId).find(entity => entity.entityId === scene.pov || entity.name === scene.pov || entity.aliases.includes(scene.pov!))?.entityId : undefined;
-        const storyOrder = parseStoryOrderFromTime(scene.storyTime);
-        // 场景是上下文坐标的唯一来源；客户端不能再以叙述顺序或自报 POV 覆盖知识边界。
-        contextQuery = {
-          ...contextQuery, sceneId: scene.sceneId, narrationOrder: scene.narrationOrder,
-          ...(storyOrder !== undefined ? { storyOrder } : {}),
-          ...(povEntityId !== undefined ? { povEntityId } : {}),
-        };
-        if (storyOrder === undefined) delete contextQuery.storyOrder;
-        if (povEntityId === undefined) delete contextQuery.povEntityId;
+        json(response, 200, querySceneContext(knowledge, contextQuery, scene, contextQuery.includeSceneReferences === true));
+        return;
       }
       json(response, 200, knowledge.queryContext(contextQuery)); return;
     }

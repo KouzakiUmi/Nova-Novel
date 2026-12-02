@@ -35,7 +35,7 @@ export interface KnowledgeService {
   listEntities(projectId: string): Entity[];
   listFacts(projectId: string): FactAssertion[];
   listEvents(projectId: string): WorldEvent[];
-  queryContext(query: ContextQuery, relatedNames?: readonly string[]): ContextBundle;
+  queryContext(query: ContextQuery, relatedNames?: readonly string[], focus?: { entityIds: ReadonlySet<string>; ruleIds: ReadonlySet<string> }): ContextBundle;
   checkConsistency(scene: Scene, candidateText: string): ConsistencyIssue[];
   indexScene(scene: Scene, revisionId: string): void;
   /** 由宿主声明某修订的完整场景清单，只有全部索引成功该修订才算可检索。 */
@@ -45,6 +45,7 @@ export interface KnowledgeService {
   getIndexStatus?(projectId: string, revisionId: string): { state: "pending" | "error" | "ready"; keywordRevisionId: string };
   /** 保存后只读取当前场景在该修订中有效的证据，避免重拉整部作品。 */
   listSceneEvidence?(projectId: string, sceneId: string, revisionId: string): import("@nova-novel/shared").Evidence[];
+  listRevisionEvidence?(projectId: string, revisionId: string, referencedIds: ReadonlySet<string>): import("@nova-novel/shared").Evidence[];
   /** 从权威修订正文重建派生证据与 FTS，用于索引损坏后的恢复。 */
   rebuildRevisionIndex?(projectId: string, revisionId: string, scenes: readonly Scene[]): { state: "pending" | "error" | "ready"; keywordRevisionId: string };
   /** 作者录入元素与别名；entityId 已存在时按 upsert 更新。 */

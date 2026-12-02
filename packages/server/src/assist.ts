@@ -32,6 +32,7 @@ import type { KnowledgeService, PiHost } from "./contracts.js";
 import { DomainError, requiredString } from "./domain.js";
 import { parseGuideQuestion } from "./guide.js";
 import { parseStoryOrderFromTime } from "./knowledge/index.js";
+import { querySceneContext } from "./knowledge/scene-context.js";
 import { DomainStore } from "./store.js";
 import { newId, now, sha256, stableHash } from "./utils.js";
 
@@ -556,17 +557,14 @@ export class CreativeAssistService {
     const project = this.store.getProject(projectId);
     const branch = this.store.getBranch(project.activeBranchId);
     const scene = sceneId ? this.store.getScene(sceneId, branch.headRevisionId) : undefined;
-    const storyOrder = scene ? parseStoryOrderFromTime(scene.storyTime) : undefined;
-    return this.knowledge.queryContext({
+    return querySceneContext(this.knowledge, {
       projectId,
       branchId: branch.branchId,
       routeId: scene?.routeId ?? project.activeRouteId,
       revisionId: branch.headRevisionId,
       query,
       purpose,
-      ...(scene ? { narrationOrder: scene.narrationOrder } : {}),
-      ...(storyOrder !== undefined ? { storyOrder } : {}),
-    });
+    }, scene, true);
   }
 
   private async runStructuredTask(projectId: string, kind: GenerationRequest["kind"], payload: Record<string, unknown>, sceneId?: string): Promise<{ taskId: string; text: string }> {

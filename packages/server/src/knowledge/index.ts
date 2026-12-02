@@ -248,6 +248,8 @@ CREATE TABLE IF NOT EXISTS kw_evidence (
   secret_refs TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS kw_evidence_lookup_idx ON kw_evidence(project_id, route_id, source_revision_id);
+CREATE INDEX IF NOT EXISTS kw_evidence_author_idx ON kw_evidence(project_id) WHERE source_kind='author_setting';
+CREATE INDEX IF NOT EXISTS kw_evidence_revision_idx ON kw_evidence(project_id, source_revision_id) WHERE source_kind='manuscript';
 
 CREATE TABLE IF NOT EXISTS kw_scene_refs (
   project_id TEXT NOT NULL,
@@ -999,6 +1001,51 @@ export class SqliteKnowledgeService implements KnowledgeService {
     return [...byBlock.values()].map(row => this.toEvidence(row));
   }
 
+  /** 工作区只读取本修订逐场登记的证据和事实/事件仍引用的 ID。 */
+  listRevisionEvidence(projectId: string, revisionId: string, referencedIds: ReadonlySet<string>): Evidence[] {
+    const progress = this.readRevisionIndex(projectId, revisionId);
+    const ids = new Set(referencedIds);
+    if (progress) {
+      for (const scene of progress.completed.values()) {
+        for (const id of scene.evidenceIds) ids.add(id);
+      }
+    }
+    // 旧库可能只有场景引用而无逐场完成记录。沿用相同的兼容条件，从已有证据恢复投影。
+    const candidates = progress
+      ? `(SELECT value AS id FROM json_each(?)
+          UNION SELECT evidence_id FROM kw_evidence WHERE project_id=? AND source_revision_id=? AND source_kind='manuscript')
+          ids CROSS JOIN kw_evidence e ON e.evidence_id = ids.id`
+      : "kw_evidence e";
+    const rows = this.all<EvidenceRow>(`
+      SELECT e.* FROM ${candidates}
+      JOIN kw_scene_refs cur ON cur.project_id=e.project_id AND cur.revision_id=?
+        AND cur.scene_id=e.scene_id AND cur.route_id=e.route_id
+      JOIN kw_scene_refs src ON src.project_id=e.project_id AND src.revision_id=e.source_revision_id
+        AND src.scene_id=e.scene_id AND src.route_id=e.route_id
+      WHERE e.project_id=? AND e.source_kind='manuscript'
+        AND src.body_hash=cur.body_hash AND src.narration_order=cur.narration_order AND src.story_order IS cur.story_order
+      ORDER BY cur.narration_order, e.rowid`, ...(progress ? [JSON.stringify([...ids]), projectId, revisionId] : []), revisionId, projectId);
+    const blocks = new Map<string, EvidenceRow>();
+    const cited = new Map<string, EvidenceRow>();
+    for (const row of rows) {
+      if (sha256(row.quote) !== row.content_hash) continue;
+      const key = JSON.stringify([row.scene_id, row.block_id ?? row.content_hash]);
+      if (!blocks.has(key) || row.source_revision_id === revisionId) blocks.set(key, row);
+      if (referencedIds.has(row.evidence_id)) cited.set(row.evidence_id, row);
+    }
+    const evidence = new Map([...blocks.values()].map(row => [row.evidence_id, row]));
+    for (const [id, row] of cited) evidence.set(id, row);
+    const settings = this.all<EvidenceRow>(`
+      SELECT e.* FROM kw_evidence e
+      WHERE e.project_id=? AND e.source_kind='author_setting'
+        AND (e.scene_id IS NULL OR EXISTS (
+          SELECT 1 FROM kw_scene_refs r WHERE r.project_id=e.project_id AND r.revision_id=?
+            AND r.scene_id=e.scene_id AND r.route_id=e.route_id))
+      ORDER BY e.rowid`, projectId, revisionId);
+    for (const row of settings) if (sha256(row.quote) === row.content_hash) evidence.set(row.evidence_id, row);
+    return [...evidence.values()].map(row => this.toEvidence(row));
+  }
+
   // ---------- 提及解析与知识边界 ----------
 
   private loadMentions(projectId: string, routeId: string): MentionEntry[] {
@@ -1284,7 +1331,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
 
   // ---------- 混合检索 ----------
 
-  queryContext(query: ContextQuery, relatedNames: readonly string[] = []): ContextBundle {
+  queryContext(query: ContextQuery, relatedNames: readonly string[] = [], focus?: { entityIds: ReadonlySet<string>; ruleIds: ReadonlySet<string> }): ContextBundle {
     const excluded: Array<{ reason: string; count: number }> = [];
     const pushExcluded = (reason: string, count: number) => {
       if (count > 0) excluded.push({ reason, count });
@@ -1292,13 +1339,22 @@ export class SqliteKnowledgeService implements KnowledgeService {
     const storyOrder = query.storyOrder ?? null;
     const narrationOrder = query.narrationOrder ?? null;
     const pov = query.povEntityId;
+    const hiddenSecrets = new Set<string>();
+    const hiddenNames = new Set<string>();
+    for (const secret of this.all<{ entity_id: string }>("SELECT entity_id FROM kw_entities WHERE project_id = ? AND route_id = ? AND type = 'secret'", query.projectId, query.routeId)) {
+      if (this.secretVisibleTo(query.projectId, query.routeId, secret.entity_id, pov, storyOrder, query.purpose, query.revisionId)) continue;
+      hiddenSecrets.add(secret.entity_id);
+      for (const name of this.secretAliases(secret.entity_id)) hiddenNames.add(name);
+    }
+    const mentionsHidden = (text: string) => {
+      for (const name of hiddenNames) if (text.includes(name)) return true;
+      return false;
+    };
     const checkedEvidence = new Map<string, { row: EvidenceRow | undefined; verdict: EvidenceCheck }>();
     const checkEvidence = (row: EvidenceRow): EvidenceCheck => {
       const source = this.evidenceSourceCheck(row, query.projectId, query.routeId, query.revisionId, storyOrder, narrationOrder);
       if (source !== "ok") return source;
-      for (const secretId of parseJsonArray(row.secret_refs)) {
-        if (!this.secretVisibleTo(query.projectId, query.routeId, secretId, pov, storyOrder, query.purpose, query.revisionId)) return "secret_hidden";
-      }
+      if (parseJsonArray(row.secret_refs).some(id => hiddenSecrets.has(id)) || mentionsHidden(row.quote)) return "secret_hidden";
       return "ok";
     };
     const readEvidence = (id: string) => {
@@ -1315,10 +1371,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
       "SELECT * FROM kw_facts WHERE project_id = ? AND route_id = ? AND review_state = 'confirmed' AND source_kind != 'selected_plan'",
       query.projectId, query.routeId,
     );
-    const secretIds = new Set(
-      this.all<{ entity_id: string }>("SELECT entity_id FROM kw_entities WHERE project_id = ? AND type = 'secret'", query.projectId).map((r) => r.entity_id),
-    );
-    const facts: FactAssertion[] = [];
+    let facts: FactAssertion[] = [];
     let factSourceMissing = 0;
     let factStoryUnknown = 0;
     for (const row of factRows) {
@@ -1337,13 +1390,25 @@ export class SqliteKnowledgeService implements KnowledgeService {
         const visibleToPov = pov !== undefined && row.holder_id === pov;
         if (!visibleToPov && query.purpose !== "planning") continue;
       }
-      if (secretIds.has(row.subject_id) && !this.secretVisibleTo(query.projectId, query.routeId, row.subject_id, pov, storyOrder, query.purpose, query.revisionId)) {
+      if (hiddenSecrets.has(row.subject_id) || (row.value_entity_id && hiddenSecrets.has(row.value_entity_id)) || mentionsHidden(row.value_text ?? "")) {
         continue;
       }
       facts.push(this.toFact(row));
     }
     pushExcluded("fact_source_not_in_revision", factSourceMissing);
     pushExcluded("fact_story_order_unknown", factStoryUnknown);
+    if (focus && facts.length > 32) {
+      const priority = (fact: FactAssertion) => {
+        const target = typeof fact.value === "object" ? fact.value?.entityId : undefined;
+        if (focus.entityIds.has(fact.subjectId) || (target && focus.entityIds.has(target)) || (fact.holderId && focus.entityIds.has(fact.holderId))) return 2;
+        return focus.ruleIds.has(fact.subjectId) ? 1 : 0;
+      };
+      const ranked = facts.map(fact => ({ fact, rank: priority(fact) })).filter(item => item.rank > 0);
+      ranked.sort((a, b) => b.rank - a.rank || a.fact.factId.localeCompare(b.fact.factId));
+      const selected = ranked.slice(0, 32).map(item => item.fact);
+      pushExcluded("scene_fact_selection", facts.length - selected.length);
+      facts = selected;
+    }
 
     // 选定计划：按用途进入；事实核对与读者视角不采信
     const plansVisible = query.purpose === "planning" || query.purpose === "scene_writing";
@@ -1354,17 +1419,20 @@ export class SqliteKnowledgeService implements KnowledgeService {
         query.projectId, query.routeId, query.revisionId,
       );
       for (const plan of planRows) {
-        const hiddenSecret = [...secretIds].some((secretId) =>
-          !this.secretVisibleTo(query.projectId, query.routeId, secretId, pov, storyOrder, query.purpose, query.revisionId) &&
-          this.secretAliases(secretId).some((alias) => plan.text.includes(alias)),
-        );
-        if (hiddenSecret) continue; // 选定计划不绕过知识边界
+        if (mentionsHidden(plan.text)) continue;
         const entry: ContextBundle["selectedPlans"][number] = {
           sceneId: plan.scene_id ?? "",
           text: plan.text,
           sourceKind: "selected_plan",
         };
         selectedPlans.push(entry);
+      }
+      if (focus && selectedPlans.length > 8) {
+        const byScope = selectedPlans.filter(plan => plan.sceneId === query.sceneId || !plan.sceneId);
+        byScope.sort((a, b) => Number(b.sceneId === query.sceneId) - Number(a.sceneId === query.sceneId));
+        const selected = byScope.slice(0, 8);
+        pushExcluded("scene_plan_selection", selectedPlans.length - selected.length);
+        selectedPlans.splice(0, selectedPlans.length, ...selected);
       }
     } else {
       pushExcluded("selected_plan_not_applicable_to_purpose",
