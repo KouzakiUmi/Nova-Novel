@@ -9,6 +9,7 @@ import type { KnowledgeService, PiHost, WorkflowService } from "./contracts.js";
 import { DomainError, EXAMPLE_IDEAS, requiredString, versionNumber } from "./domain.js";
 import { DomainStore, sceneBodyEvidence, type ChangeSetInput } from "./store.js";
 import { readElementBacklinks } from "./element-backlinks.js";
+import { analyzeManuscript } from "./manuscript-analysis.js";
 import { newId, stableHash } from "./utils.js";
 import { parseStoryOrderFromTime } from "./knowledge/index.js";
 import { querySceneContext } from "./knowledge/scene-context.js";
@@ -210,6 +211,7 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     }
     if (method === "GET" && path === "/api/appearance") { json(response, 200, readAppearanceSettings(appearanceDir)); return; }
     if (method === "GET" && path === "/api/health") { json(response, 200, { ok: true, storage: "sqlite", connection: pi.getConnection() }); return; }
+    if (method === "GET" && path === "/api/manuscript-analysis") { json(response, 200, analyzeManuscript(store, url.searchParams)); return; }
     const backlinks = path.match(/^\/api\/elements\/([^/]+)\/backlinks$/);
     if (method === "GET" && backlinks) {
       json(response, 200, readElementBacklinks(store, requiredString(url.searchParams.get("projectId"), "projectId"),
