@@ -21,6 +21,7 @@ const packageXml = spine => '<package xmlns="http://www.idpf.org/2007/opf" versi
 const head = '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><title>卷首</title></head>';
 const root = "Books/packages/main.opf";
 const longOpening = "记下这段很长的题记。".repeat(25);
+const longProse = "航".repeat(20_001);
 const epub = {
   mimetype: "application/epub+zip",
   "META-INF/container.xml": container,
@@ -28,7 +29,7 @@ const epub = {
   [root]: packageXml('<itemref idref="nav"/><itemref idref="begin"/><itemref idref="away"/><itemref idref="missing"/><itemref idref="image" linear="no"/>'),
   "Books/art.png": Buffer.from([137, 80, 78, 71]),
   "Books/fonts/book.otf": Buffer.from([0, 1, 0, 0]),
-  "Books/chapters/end.html": '<!doctype html><html><head><title>夜航</title></head><body><h2>' + longOpening + '</h2><p>月亮升起<br>末章最后一句。<script>window.__epubExecuted=true</script><iframe src="https://example.invalid/epub-must-stay-local"></iframe></body></html>',
+  "Books/chapters/end.html": '<!doctype html><html><head><title>夜航</title></head><body><h2>' + longOpening + '</h2><p>' + longProse + '</p><p># 目录</p><p>月亮升起<br>末章最后一句。<script>window.__epubExecuted=true</script><iframe src="https://example.invalid/epub-must-stay-local"></iframe></body></html>',
   "Books/toc.xhtml": head + '<body><h1>目录</h1><nav><a href="chapters/end.html">目录条目</a></nav></body></html>',
   "Books/chapters/渡 口.xhtml": head + '<body><h1>渡口</h1><p>船夫说，<em>潮来</em>了。</p><div><unknown>无名标记内的原句。</unknown></div><p>## 小说角色写下的标记</p><p>---</p><p>灯亮了。</p><img src="https://example.invalid/epub-must-stay-local"/><script>window.__epubExecuted=true</script></body></html>',
 };
@@ -58,6 +59,10 @@ await withNovelBrowser(() => undefined, async ({ dir, base, token, cdp, evaluate
     assert.ok(preview.includes(label), label);
   }
   assert.equal(await evaluate("!!window.__epubExecuted"), false);
+  await click(".import-dialog button", "先落盘 1 章");
+  await wait("document.querySelector('.import-dialog textarea')?.value.includes('末章最后一句。')", "保留尚未入库的余稿");
+  await click(".import-dialog button", "继续分析剩余文本");
+  await wait("document.querySelector('.import-preview-summary')?.textContent.includes('1 章 · 1 场')", "原有结构的余稿预览");
   await click(".import-dialog button", "仅分章入库");
   await wait("document.querySelector('.import-dialog h2')?.textContent === '书稿已导入'", "入库完成");
   const after = await read("/api/bootstrap");
@@ -68,7 +73,7 @@ await withNovelBrowser(() => undefined, async ({ dir, base, token, cdp, evaluate
   assert.deepEqual(current.chapters.map(ch => ch.title), ["渡口", "夜航"]);
   assert.deepEqual(current.scenes.map(scene => scene.body), [
     "船夫说，潮来了。\n\n无名标记内的原句。\n\n## 小说角色写下的标记\n\n---\n\n灯亮了。",
-    longOpening + "\n\n月亮升起\n末章最后一句。",
+    longOpening + "\n\n" + longProse + "\n\n# 目录\n\n月亮升起\n末章最后一句。",
   ]);
   assert.ok(!paths.includes("/epub-must-stay-local"), "导入触发了书内外部资源请求");
   assert.ok(!paths.some(path => ["/api/generate", "/api/ingest/start", "/api/ingest/plan"].includes(path)));
