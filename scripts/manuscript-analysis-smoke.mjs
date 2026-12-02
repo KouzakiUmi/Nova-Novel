@@ -10,6 +10,9 @@ import { withNovelBrowser } from "./isolated-chromium.mjs";
 const Database = createRequire(new URL("../packages/server/package.json", import.meta.url))("better-sqlite3");
 const firstParagraph = "熄灭的海灯照见了银扣，另一盏海灯也照到了银扣。";
 const secondParagraph = "海灯照不远，渔人只听到晚钟。";
+const duplicate = "泊星。";
+const frozenQuote = "旧账本最后一段。";
+const legacyBody = "旧稿起笔。\n\n东岸。\n \n" + duplicate + "\n　\n" + duplicate + "\n\t\n" + duplicate + "\n\n" + frozenQuote;
 
 function seed(databasePath) {
   const db = new Database(databasePath);
@@ -21,10 +24,12 @@ function seed(databasePath) {
       title: "航海日志 " + (i + 1),
       scenes: [{ title: "行舟 " + (i + 1), body: i === 999 ? firstParagraph + "\n\n" + secondParagraph : "小船离开了江口。" }],
     }));
+    chapters[998].scenes[0].body = legacyBody;
     const { project, revision } = store.importProject({ title: "千章海记", chapters: chapters.slice(0, 500) });
     const { revision: head } = store.appendImportedChapters({ projectId: project.projectId, baseRevisionId: revision.revisionId, chapters: chapters.slice(500) });
     store.updateProject(example.projectId, { archived: true });
-    const last = store.listScenes(project.projectId, head.revisionId).at(-1);
+    const scenes = store.listScenes(project.projectId, head.revisionId);
+    const last = scenes.at(-1);
     // Include one accepted ledger source, without an AI provider or ingest run.
     knowledge.indexScene(last, head.revisionId);
     const ids = { projectId: project.projectId, routeId: project.activeRouteId };
@@ -32,6 +37,11 @@ function seed(databasePath) {
     const evidence = knowledge.listSceneEvidence(project.projectId, last.sceneId, head.revisionId).find(e => e.quote === firstParagraph);
     assert.ok(evidence);
     knowledge.addFact({ ...ids, subjectId: entityId, predicate: "所见", value: "海灯下", semanticType: "world_fact", reviewState: "confirmed", sourceKind: "manuscript", evidenceIds: [evidence.evidenceId] });
+    const legacy = scenes.at(-2);
+    knowledge.indexScene(legacy, head.revisionId);
+    const frozen = knowledge.listSceneEvidence(project.projectId, legacy.sceneId, head.revisionId).find(e => e.quote === frozenQuote);
+    assert.equal(frozen.blockId, legacy.sceneId + "_b3");
+    knowledge.addFact({ ...ids, subjectId: entityId, predicate: "记载", value: "旧账本", semanticType: "world_fact", reviewState: "confirmed", sourceKind: "manuscript", evidenceIds: [frozen.evidenceId] });
     return { projectId: project.projectId, revisionId: head.revisionId };
   } finally { db.close(); }
 }
@@ -108,6 +118,34 @@ await withNovelBrowser(seed, async ({ fixture, dir, base, token, cdp, evaluate, 
   await click("button", "返回作品分析");
   await has("!!document.querySelector('[aria-label=\"海灯与晚钟：1段\"]')");
   assert.ok(await evaluate("document.body.innerText.includes('行舟 1000')"));
+  await fill("起始章", "999");
+  await fill("结束章", "999");
+  await click("button", "应用范围");
+  await click("button", "账本引证");
+  await has("document.querySelector('.analysis-detail h2')?.textContent.includes('999')");
+  await click(".analysis-row-actions button", "定位引文");
+  await selected(frozenQuote);
+  await click("button", "返回作品分析");
+  await click(".analysis-row-actions button", "段落篇幅");
+  await has("document.querySelectorAll('.scene-paragraphs .analysis-bar').length === 6");
+  await click(".scene-paragraphs details summary", "查看图表数据");
+  await click(".scene-paragraphs details tbody button", "第 5 段");
+  await click(".scene-paragraphs .source-row", "第 5 段");
+  async function selectedThirdDuplicate() {
+    await selected(duplicate);
+    const priorBreaks = await evaluate("(()=>{const range=getSelection().getRangeAt(0).cloneRange();const node=range.startContainer;const p=(node.nodeType===1?node:node.parentElement).closest('p');range.setStart(p,0);return range.cloneContents().querySelectorAll('br').length;})()");
+    assert.equal(priorBreaks, 6, "应选中第三次重复原句");
+  }
+  await selectedThirdDuplicate();
+  await click("button", "返回作品分析");
+  await click("button", "词语共现");
+  await fill("要比较的词语", "东岸，泊星");
+  await click("button", "生成共现矩阵");
+  await has("!!document.querySelector('[aria-label=\"东岸与泊星：0段\"]')");
+  await click('[aria-label="泊星与泊星：3段"]');
+  await click(".term-matrix .source-row", "第 5 段");
+  await selectedThirdDuplicate();
+  await click("button", "返回作品分析");
   await click("button", "AI 提取与审阅");
   assert.ok(paths.includes("/api/manuscript-analysis"));
   assert.ok(!paths.some(path => ["/api/generate", "/api/ingest/start", "/api/ingest/plan"].includes(path)), "离线阅读意外触发了模型或提取");
@@ -116,5 +154,5 @@ await withNovelBrowser(seed, async ({ fixture, dir, base, token, cdp, evaluate, 
   assert.equal(response.status, 200);
   const final = await response.json();
   assert.equal(final.branches.find(branch => branch.branchId === final.activeProject.activeBranchId).headRevisionId, fixture.revisionId);
-  console.log("PASS  Chromium 1000 章分析。总览与数据表一致，SVG 已导出，780px 窄屏可用键盘选章，末章自填词及账本覆盖计数正确，三词矩阵可回到末场第二段，阅读保持版本。");
+  console.log("PASS  Chromium 1000 章分析。总览、SVG、780px 键盘选章、账本引证和词语矩阵通过。三种空白行均分段；两个图表都选中第三次重复原句，旧证据块仍可回查，阅读保持版本。");
 });

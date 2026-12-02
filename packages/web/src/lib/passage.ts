@@ -1,7 +1,8 @@
 import type { Editor } from "@tiptap/react";
 import { TextSelection } from "@tiptap/pm/state";
+import { naturalParagraphs } from "./paragraph-analysis";
 
-export interface Passage { quote: string; blockId?: string }
+export interface Passage { quote: string; blockId?: string; paragraphInBlock?: number }
 
 export interface WritingLocation {
   projectId: string;
@@ -35,8 +36,13 @@ export function selectPassage(editor: Editor, sceneId: string, passage: Passage)
     if (!text.trim()) return;
     block++;
     if (passage.blockId && passage.blockId !== `${sceneId}_b${block}`) return;
-    const offset = text.indexOf(passage.quote);
-    if (offset >= 0) range = { from: pos + 1 + offset, to: pos + 1 + offset + passage.quote.length };
+    const part = passage.paragraphInBlock === undefined ? { text, offset: 0 } : naturalParagraphs(text)[passage.paragraphInBlock];
+    if (!part) return;
+    const offset = part.text.indexOf(passage.quote);
+    if (offset >= 0) {
+      const from = pos + 1 + part.offset + offset;
+      range = { from, to: from + passage.quote.length };
+    }
   });
   if (!range) return false;
   return editor.chain().focus().setTextSelection(range).scrollIntoView().run();
