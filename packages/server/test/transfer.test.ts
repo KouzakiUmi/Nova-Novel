@@ -4,7 +4,7 @@ import Database from "better-sqlite3";
 import type { WorkspaceSnapshot } from "@nova-novel/shared";
 import { DomainStore } from "../src/store.js";
 import { exportBackup, exportMarkdown, parseManuscript, summarizeManuscript, sliceManuscript, sliceByChapterPattern, headingCandidates } from "../src/transfer.js";
-import { chunkImportUnits, flattenImportChapters } from "@nova-novel/shared";
+import { chunkImportUnits, flattenImportChapters, planImportBatches } from "@nova-novel/shared";
 import { planManuscriptIngest } from "../src/agent/ingest-planner.js";
 
 test("markdown manuscript import creates chapters and scenes with one initial revision", () => {
@@ -156,4 +156,20 @@ test("import chunking splits oversized scenes and respects UTF-8 byte batches", 
   const merged = chunkImportUnits(small);
   assert.equal(merged.length, 1);
   assert.deepEqual(merged[0]?.map(chapter => chapter.scenes.length), [2, 1], "小章节应保持场分组");
+});
+
+test("local parsing keeps the last chapter and last scene beyond the single HTTP batch limit", () => {
+  const source = Array.from({ length: 1000 }, (_, i) => `第${i + 1}章\n\n正文${i + 1}。`).join("\n\n");
+  for (const chapters of [parseManuscript(source).chapters, sliceByChapterPattern(source, "^第\\d+章")!]) {
+    assert.equal(chapters.length, 1000);
+    assert.equal(chapters.at(-1)?.scenes[0]?.body, "正文1000。");
+    assert.deepEqual(planImportBatches(flattenImportChapters(chapters)).map(b => b.sceneCount), [500, 500]);
+  }
+  const longChapter = parseManuscript("第1章\n" + Array.from({ length: 502 }, (_, i) => `第${i + 1}场\n\n内容${i + 1}。`).join("\n\n")).chapters;
+  assert.equal(longChapter[0]?.scenes.at(-1)?.body, "内容502。");
+  const duplicate = { title: "第1章", scenes: [{ title: "另起一章", body: "> 这封信属于真正的正文。" }] };
+  const plan = planImportBatches(flattenImportChapters([...longChapter, duplicate]));
+  assert.deepEqual(plan.map(b => [b.continueLastChapter, b.sceneCount]), [[false, 500], [true, 3]]);
+  assert.deepEqual(plan[1]?.chapters.map(c => [c.title, c.scenes.length]), [["第1章", 2], ["第1章", 1]]);
+  assert.equal(parseManuscript("# 第1章\n\n" + duplicate.scenes[0]!.body).chapters[0]?.scenes[0]?.body, duplicate.scenes[0]!.body);
 });

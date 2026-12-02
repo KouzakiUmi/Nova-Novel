@@ -80,7 +80,7 @@ export function parseManuscript(input: string): { chapters: ImportedChapterDraft
     if (isChapterHeading(line)) { pushChapter(); chapter.title = cleanHeadingLine(line); sceneTitle = "第一场"; sawChapter = true; continue; }
     if (isSceneHeading(line)) { pushScene(); sceneTitle = cleanHeadingLine(line); continue; }
     if (isSeparator(line)) { pushScene(); sceneTitle = `第 ${chapter.scenes.length + 1} 场`; continue; }
-    if (trimmed.startsWith("> ") || trimmed.startsWith("<a ")) continue;
+    if (/^>\s*(摘要|目标|阻碍)[：:]/.test(trimmed) || /^<a\s+(?:id|name)=["'][^"']+["']\s*>\s*<\/a>$/i.test(trimmed)) continue;
     // 导出工具的书目元信息（- 作者：…）只出现在正文开始前，不作为小说内容。
     if (!sawChapter && !chapters.some(item => item.scenes.length > 0) && /^[-*]\s+[^：:]+\s*[：:]/.test(trimmed)) continue;
     body.push(line);
@@ -101,7 +101,7 @@ export function parseManuscript(input: string): { chapters: ImportedChapterDraft
     item.title ||= `第 ${filled.indexOf(item) + 1} 章`;
     for (const scene of item.scenes) { total += 1; scene.title ||= `第 ${total} 场`; }
   }
-  return { chapters: filled.slice(0, 500).map(item => ({ ...item, scenes: item.scenes.slice(0, 500) })) };
+  return { chapters: filled };
 }
 
 export function summarizeManuscript(chapters: ImportedChapterDraft[], aiUsed: boolean, warnings: string[] = []): ManuscriptPreview {
@@ -138,11 +138,11 @@ function splitHeadingCandidates(input: string): { strong: HeadingCandidate[]; lo
     const text = lines[index]!.trim();
     if (!text || text.length > 40 || isSeparator(text)) continue;
     const candidate = { line: index, text, before: excerpt(index, -1), after: excerpt(index, 1) };
-    if (isChapterHeading(text) || isSceneHeading(text) || text.startsWith("#")) { if (strong.length < 2000) strong.push(candidate); continue; }
+    if (isChapterHeading(text) || isSceneHeading(text) || text.startsWith("#")) { strong.push(candidate); continue; }
     const blankAround = (index === 0 || !lines[index - 1]!.trim()) && (index === lines.length - 1 || !lines[index + 1]!.trim());
     if (blankAround && text.length <= 24 && !/[。！？；，、]$/.test(text)) loose.push(candidate);
   }
-  return { strong, loose: loose.slice(0, 400) };
+  return { strong, loose };
 }
 export function headingCandidates(input: string): HeadingCandidate[] {
   const { strong, loose } = splitHeadingCandidates(input);
@@ -159,9 +159,9 @@ export function sliceByChapterPattern(input: string, pattern: string): ImportedC
     const text = cleanHeadingLine(lines[index]!.replace(MD_HEADING_RE, ""));
     if (text && text.length <= MAX_TITLE_LINE && regex.test(text)) marks.push(index);
   }
-  if (marks.length < 2 || marks.length > 500) return null;
-  const decisions = marks.map(line => ({ line, level: "chapter" as const }));
-  return sliceManuscript(input, decisions);
+  if (marks.length < 2) return null;
+  const decisions = marks.map(line => ({ line, level: "chapter" as const, title: cleanHeadingLine(lines[line]!.replace(MD_HEADING_RE, "")) }));
+  return sliceAtHeadings(lines, decisions);
 }
 
 export interface HeadingDecision { line: number; level: "chapter" | "scene"; title?: string }
@@ -175,6 +175,10 @@ export function sliceManuscript(input: string, decisions: HeadingDecision[]): Im
     .sort((a, b) => a.line - b.line);
   const chapterCount = marks.filter(mark => mark.level === "chapter").length;
   if (!marks.length || (!chapterCount && marks.length < 2)) return null;
+  return sliceAtHeadings(lines, marks);
+}
+
+function sliceAtHeadings(lines: string[], marks: (HeadingDecision & { title: string })[]): ImportedChapterDraft[] | null {
   const chapters: ImportedChapterDraft[] = [];
   let chapter: ImportedChapterDraft = { title: "导入正文", scenes: [] };
   let sceneTitle = "第一场";
@@ -195,7 +199,8 @@ export function sliceManuscript(input: string, decisions: HeadingDecision[]): Im
     const line = lines[index]!;
     if (mark?.level === "chapter") { pushChapter(); chapter.title = mark.title!; sceneTitle = "第一场"; continue; }
     if (mark?.level === "scene") { pushScene(); sceneTitle = mark.title!; continue; }
-    if (line.startsWith("> ") || isSeparator(line)) { if (isSeparator(line)) { pushScene(); sceneTitle = `第 ${chapter.scenes.length + 1} 场`; } continue; }
+    if (/^>\s*(摘要|目标|阻碍)[：:]/.test(line.trim())) continue;
+    if (isSeparator(line)) { pushScene(); sceneTitle = `第 ${chapter.scenes.length + 1} 场`; continue; }
     body.push(line);
   }
   pushChapter();
@@ -205,7 +210,7 @@ export function sliceManuscript(input: string, decisions: HeadingDecision[]): Im
     item.title ||= `第 ${chapters.indexOf(item) + 1} 章`;
     for (const scene of item.scenes) { total += 1; scene.title ||= `第 ${total} 场`; }
   }
-  return chapters.slice(0, 500);
+  return chapters;
 }
 
 /** 章节草稿重建为正文文本：用于“剩余文本继续分”与局部重切。 */
@@ -213,90 +218,93 @@ export function manuscriptAsText(chapters: ImportedChapterDraft[]): string {
   return chapters.map(chapter => `${chapter.title}\n\n${chapter.scenes.map(scene => scene.body).join("\n\n")}`).join("\n\n");
 }
 
-/** 服务端单场景字符上限；超限场景在入库前按段落边界预拆，避免整批被 400。 */
-const SCENE_BODY_MAX = 3_900_000;
-/** 单场景超限预拆：尽量在换行处切，保持段落完整。 */
-function splitSceneBody(body: string, maxChars = SCENE_BODY_MAX): string[] {
-  if (body.length <= maxChars) return [body];
-  const parts: string[] = [];
-  let cursor = 0;
-  while (cursor < body.length) {
-    let end = Math.min(body.length, cursor + maxChars);
-    if (end < body.length) {
-      const newline = body.lastIndexOf("\n", end);
-      if (newline > cursor + Math.floor(maxChars / 2)) end = newline + 1;
-    }
-    const part = body.slice(cursor, end).trim();
-    if (part) parts.push(part);
-    cursor = end;
-  }
-  return parts.length ? parts : [body];
-}
 const utf8 = new TextEncoder();
-/** 单单元可序列化的字节上限：场景 JSON 包装约留 100 字节余量。 */
+const DEFAULT_BATCH_BYTES = 4 * 1024 * 1024;
+const BATCH_SCENE_LIMIT = 500;
 const UNIT_BYTE_MAX = 3_800_000;
-/** 按 UTF-8 字节拆正文：尽量在换行处切。 */
-function splitSceneBytes(body: string, maxBytes = UNIT_BYTE_MAX): string[] {
-  if (utf8.encode(body).length <= maxBytes) return [body];
+const UNIT_CHAR_MAX = 3_900_000;
+const jsonBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).length;
+
+/** 按实际 JSON 字节与字符拆大场，不在代理对中间截断，保留分段换行。 */
+function splitImportBody(body: string): string[] {
+  if (body.length <= UNIT_CHAR_MAX && jsonBytes(body) <= UNIT_BYTE_MAX) return [body];
   const parts: string[] = [];
-  let cursor = 0;
-  while (cursor < body.length) {
-    // 二分找不超字节的最大前缀。
-    let lo = cursor, hi = Math.min(body.length, cursor + maxBytes);
+  for (let cursor = 0; cursor < body.length;) {
+    let lo = cursor;
+    let hi = Math.min(body.length, cursor + UNIT_CHAR_MAX);
     while (lo < hi) {
-      const mid = Math.floor((lo + hi + 1) / 2);
-      if (utf8.encode(body.slice(cursor, mid)).length <= maxBytes) lo = mid; else hi = mid - 1;
+      const mid = Math.ceil((lo + hi) / 2);
+      if (jsonBytes(body.slice(cursor, mid)) <= UNIT_BYTE_MAX) lo = mid;
+      else hi = mid - 1;
     }
     let end = lo;
     if (end < body.length) {
-      const newline = body.lastIndexOf("\n", end);
-      if (newline > cursor + Math.floor(maxBytes / 6)) end = newline + 1;
+      if (body.charCodeAt(end - 1) >= 0xd800 && body.charCodeAt(end - 1) <= 0xdbff) end--;
+      const newline = body.lastIndexOf("\n", end - 1);
+      if (newline >= cursor + (end - cursor) / 2) end = newline + 1;
     }
-    if (end <= cursor) end = Math.min(body.length, cursor + maxBytes);
-    const part = body.slice(cursor, end).trim();
-    if (part) parts.push(part);
+    parts.push(body.slice(cursor, end));
     cursor = end;
   }
-  return parts.length ? parts : [body];
+  return parts;
 }
-/** 展平为 (章标题, 场) 单元：单场景超限按字符预拆、再按 UTF-8 字节拆，是分批与断点续跑的最小单位。 */
-export interface ImportUnit { title: string; scene: ImportedSceneDraft }
+
+export interface ImportUnit { title: string; chapterIndex?: number; scene: ImportedSceneDraft }
 export function flattenImportChapters(chapters: ImportedChapterDraft[]): ImportUnit[] {
   const flat: ImportUnit[] = [];
-  for (const chapter of chapters) {
+  chapters.forEach((chapter, chapterIndex) => {
     for (const scene of chapter.scenes) {
-      for (const chars of splitSceneBody(scene.body)) {
-        for (const piece of splitSceneBytes(chars)) flat.push({ title: chapter.title, scene: { ...scene, body: piece } });
-      }
+      for (const body of splitImportBody(scene.body)) flat.push({ chapterIndex, title: chapter.title, scene: { ...scene, body } });
     }
-  }
+  });
   return flat;
 }
-/** 单元按 UTF-8 字节合批：同章场连续归入一个草稿；跨批的同名章第二段起标“（续）”。 */
-export function chunkImportUnits(units: ImportUnit[], limitBytes = 4 * 1024 * 1024): ImportedChapterDraft[][] {
-  const batches: ImportedChapterDraft[][] = [];
-  const seen = new Set<string>();
-  let current: ImportedChapterDraft[] = [];
-  let size = 2; // "[]"
-  const flush = () => { if (current.length) batches.push(current); current = []; size = 2; };
-  for (const item of units) {
-    const sceneBytes = utf8.encode(JSON.stringify(item.scene)).length;
-    if (size + sceneBytes + 200 > limitBytes && current.length) flush();
-    let draft = current[current.length - 1];
-    if (!draft || (draft.title !== item.title && draft.title !== `${item.title}（续）`)) {
-      const continued = seen.has(item.title) ? `${item.title}（续）` : item.title;
-      draft = { title: continued, scenes: [] };
-      current.push(draft);
-      seen.add(item.title);
-      size += utf8.encode(JSON.stringify({ title: continued, scenes: [] })).length;
+
+export interface ManuscriptBatch {
+  chapters: ImportedChapterDraft[];
+  continueLastChapter: boolean;
+  sceneCount: number;
+}
+
+export function planImportBatches(units: ImportUnit[], limitBytes = DEFAULT_BATCH_BYTES): ManuscriptBatch[] {
+  const batches: ManuscriptBatch[] = [];
+  let current: ManuscriptBatch = { chapters: [], continueLastChapter: false, sceneCount: 0 };
+  let previousChapter: string | number | undefined;
+  let size = 2;
+  for (const unit of units) {
+    const identity = unit.chapterIndex ?? unit.title;
+    const same = previousChapter === identity;
+    const sceneBytes = jsonBytes(unit.scene);
+    const chapterBytes = jsonBytes({ title: unit.title, scenes: [] });
+    if (current.sceneCount && (current.sceneCount >= BATCH_SCENE_LIMIT || size + sceneBytes + (same ? 1 : chapterBytes + 1) > limitBytes)) {
+      batches.push(current);
+      current = { chapters: [], continueLastChapter: same, sceneCount: 0 };
+      size = 2;
     }
-    draft.scenes.push(item.scene);
-    size += sceneBytes + 1;
+    let group = current.chapters.at(-1);
+    if (!group || !same) {
+      group = { title: unit.title, scenes: [] };
+      if (current.chapters.length) size++;
+      current.chapters.push(group);
+      size += chapterBytes;
+    }
+    if (group.scenes.length) size++;
+    group.scenes.push(unit.scene);
+    size += sceneBytes;
+    current.sceneCount++;
+    previousChapter = identity;
   }
-  flush();
+  if (current.sceneCount) batches.push(current);
   return batches;
 }
-/** 导入批次：先按场预拆展平，再按 UTF-8 字节分批。 */
-export function chunkImportedChapters(chapters: ImportedChapterDraft[], limitBytes = 4 * 1024 * 1024): ImportedChapterDraft[][] {
+
+/** 兼容只支持按章追加的旧调用者；新导入使用 continueLastChapter 延续原章。 */
+export function chunkImportUnits(units: ImportUnit[], limitBytes = DEFAULT_BATCH_BYTES): ImportedChapterDraft[][] {
+  return planImportBatches(units, limitBytes).map(batch => batch.chapters.map((chapter, i) => (
+    i === 0 && batch.continueLastChapter ? { ...chapter, title: chapter.title + "（续）" } : chapter
+  )));
+}
+
+export function chunkImportedChapters(chapters: ImportedChapterDraft[], limitBytes = DEFAULT_BATCH_BYTES): ImportedChapterDraft[][] {
   return chunkImportUnits(flattenImportChapters(chapters), limitBytes);
 }
