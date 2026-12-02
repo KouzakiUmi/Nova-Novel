@@ -43,6 +43,8 @@ import type {
   WorldEvent,
   ImportedChapterDraft,
   IngestPlan,
+  IngestSummary,
+  IngestReviewScene,
   KeywordIndexStatus,
 } from "@nova-novel/shared";
 
@@ -163,6 +165,16 @@ export const api = {
     request<{ revision: Revision; snapshot: WorkspaceSnapshot }>("/api/import/append", { method: "POST", body: JSON.stringify(input) }),
   ingestPlan: (input: { digest: { chapterCount: number; sceneCount: number; wordCount: number; titles: string[]; head: string; middle: string; tail: string; opening: string }; useAi?: boolean }) =>
     request<{ plan: IngestPlan | null; warnings: string[] }>("/api/ingest/plan", { method: "POST", body: JSON.stringify(input) }),
+  ingestScope: (projectId: string, chapterIds?: string[]) =>
+    request<{ scenes: number }>("/api/ingest/scope", { method: "POST", body: JSON.stringify({ projectId, chapterIds }) }),
+  startExistingIngest: (projectId: string, chapterIds?: string[]) =>
+    request<IngestSummary>("/api/ingest/start", { method: "POST", body: JSON.stringify({ projectId, chapterIds, compact: true }) }),
+  ingestRuns: (projectId: string) => request<{ runs: IngestSummary[] }>(`/api/ingest/runs?projectId=${encodeURIComponent(projectId)}`),
+  ingestSummary: (projectId: string, id: string) => request<IngestSummary>(`/api/ingest/${id}?summary=1&projectId=${encodeURIComponent(projectId)}`),
+  ingestPendingReview: (projectId: string, id: string) => request<{ scene: IngestReviewScene | null }>(`/api/ingest/${id}/review?projectId=${encodeURIComponent(projectId)}`),
+  ingestControl: (projectId: string, id: string, action: "cancel" | "resume" | "discard") => request<IngestSummary>(`/api/ingest/${id}/${action}?summary=1`, { method: "POST", body: JSON.stringify({ projectId }) }),
+  ingestSkipFailure: (projectId: string, id: string, sceneId: string) => request<IngestSummary>(`/api/ingest/${id}/skip-failure`, { method: "POST", body: JSON.stringify({ projectId, sceneId }) }),
+  ingestDecide: (projectId: string, id: string, sceneId: string, selectedProposalIds: string[]) => request<IngestSummary>(`/api/ingest/${id}/decide`, { method: "POST", body: JSON.stringify({ projectId, sceneId, selectedProposalIds }) }),
   ingestStart: (input: { projectId: string }) =>
     request<{ runId: string; project: WorkspaceSnapshot["activeProject"]; snapshot: WorkspaceSnapshot }>("/api/ingest/start", { method: "POST", body: JSON.stringify(input) }),
   ingestRun: (runId: string) => request<IngestRunView>(`/api/ingest/${runId}`),

@@ -1,4 +1,5 @@
 export * from "./manuscript.js";
+export type * from "./ingest-review.js";
 export type { ManuscriptCounts, ManuscriptBin, ManuscriptAnalysis, ManuscriptAnalysisScene } from "./manuscript-analysis.js";
 export type { ElementBacklink, ElementBacklinkPage } from "./element-backlinks.js";
 export * from "./next-action.js";

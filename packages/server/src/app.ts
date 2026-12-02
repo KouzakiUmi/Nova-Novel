@@ -289,8 +289,18 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     if (getTask && method === "GET") { json(response, 200, store.getGeneration(getTask[1]!)); return; }
     const revisionRoute = path.match(/^\/api\/revisions\/([^/]+)$/);
     if (revisionRoute && method === "GET") { const revision = store.getRevision(revisionRoute[1]!); const manifest = store.getManifest(revision.revisionId); json(response, 200, { revision, chapters: manifest.chapters, scenes: manifest.scenes, facts: manifest.facts }); return; }
-    const ingestStatus = path.match(/^\/api\/ingest\/([0-9a-f-]+)$/);
-    if (ingestStatus && method === "GET") { json(response, 200, ingest.get(ingestStatus[1]!)); return; }
+    if (path === "/api/ingest/runs" && method === "GET") {
+      const projectId = requiredString(url.searchParams.get("projectId"), "projectId");
+      json(response, 200, { runs: ingest.list(projectId) }); return;
+    }
+    const ingestStatus = path.match(/^\/api\/ingest\/([0-9a-f-]+)(\/review)?$/);
+    if (ingestStatus && method === "GET") {
+      const id = ingestStatus[1]!;
+      const summary = ingest.summary(id);
+      const scope = url.searchParams.get("projectId");
+      if (scope !== null && scope !== summary.projectId) throw new DomainError(404, "INGEST_RUN_NOT_FOUND", "当前作品没有此运行");
+      json(response, 200, ingestStatus[2] ? { scene: ingest.review(id) } : url.searchParams.get("summary") === "1" ? summary : ingest.get(id)); return;
+    }
     if (!["POST", "PATCH", "DELETE", "PUT"].includes(method)) throw new DomainError(404, "NOT_FOUND", "接口不存在");
     if (path === "/api/import/backup" && method === "POST") {
       const backupInput = await body(request, BACKUP_REQUEST_BYTES);
@@ -330,24 +340,38 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
       if (input.useAi !== false && typeof pi.planIngest === "function") plan = await pi.planIngest(summary);
       json(response, 200, { plan, warnings: plan ? [] : ["未接入模型或判定失败，已按本地规则给出处理方案。"] }); return;
     }
-    if (path === "/api/ingest/start" && method === "POST") {
-      // 分批入库后的启动入口：正文已经由 /api/import + /api/import/append 落盘，这里只为既有作品启动提取运行器。
+    if ((path === "/api/ingest/start" || path === "/api/ingest/scope") && method === "POST") {
       const projectId = requiredString(input.projectId, "projectId");
+      if (input.chapterIds !== undefined && !Array.isArray(input.chapterIds)) throw new DomainError(400, "INVALID_INGEST_SCOPE", "章节范围必须是数组");
+      const chapterIds = input.chapterIds?.map(id => requiredString(id, "chapterIds[]", 200));
+      if (path === "/api/ingest/scope") { json(response, 200, { scenes: ingest.scope(projectId, chapterIds) }); return; }
+      if (pi.getConnection().state !== "connected") throw new DomainError(503, "AGENT_UNCONFIGURED", "请先在模型与服务中配置可用模型");
       const project = store.getProject(projectId);
-      const run = ingest.start(projectId, project.title);
-      json(response, 201, { runId: run.runId, project, snapshot: snapshot(projectId) }); return;
+      const run = ingest.start(projectId, project.title, chapterIds);
+      json(response, 201, input.compact === true ? run : { runId: run.runId, project, snapshot: snapshot(projectId) }); return;
     }
-    const ingestRun = path.match(/^\/api\/ingest\/([0-9a-f-]+)(?:\/(cancel|resume|commit|discard))?$/);
+    const ingestRun = path.match(/^\/api\/ingest\/([0-9a-f-]+)\/(cancel|resume|commit|discard|decide|skip-failure)$/);
     if (ingestRun) {
       const runId = ingestRun[1]!;
       const action = ingestRun[2];
-      if (!action && method === "GET") { json(response, 200, ingest.get(runId)); return; }
-      if (action === "cancel" && method === "POST") { json(response, 200, ingest.cancel(runId)); return; }
-      if (action === "resume" && method === "POST") { json(response, 200, ingest.resume(runId)); return; }
-      if (action === "discard" && method === "POST") { json(response, 200, ingest.discard(runId)); return; }
+      const summary = ingest.summary(runId);
+      const scope = url.searchParams.get("projectId") ?? input.projectId;
+      if (scope !== undefined && scope !== summary.projectId) throw new DomainError(404, "INGEST_RUN_NOT_FOUND", "当前作品没有此运行");
+      const compact = url.searchParams.get("summary") === "1";
+      if (action === "decide" && method === "POST") {
+        if (!Array.isArray(input.selectedProposalIds)) throw new DomainError(400, "INVALID_INGEST_SELECTION", "请提交勾选的提案");
+        const ids = input.selectedProposalIds.map(id => requiredString(id, "selectedProposalIds[]", 200));
+        json(response, 200, ingest.decide(runId, requiredString(input.sceneId, "sceneId"), ids)); return;
+      }
+      if (action === "skip-failure" && method === "POST") { json(response, 200, ingest.skipFailure(runId, requiredString(input.sceneId, "sceneId"))); return; }
+      if ((action === "cancel" || action === "resume" || action === "discard") && method === "POST") {
+        if (action === "resume" && pi.getConnection().state !== "connected") throw new DomainError(503, "AGENT_UNCONFIGURED", "请先在模型与服务中配置可用模型");
+        const result = ingest[action](runId);
+        json(response, 200, compact ? result : ingest.get(runId)); return;
+      }
       if (action === "commit" && method === "POST") {
-        const projectId = ingest.get(runId).projectId;
-        const totals = await ingest.commit(runId, requiredString(input.acceptanceId, "acceptanceId", 200));
+        const projectId = summary.projectId;
+        const totals = ingest.commit(runId, requiredString(input.acceptanceId, "acceptanceId", 200));
         json(response, 200, { ...totals, snapshot: snapshot(projectId) }); return;
       }
     }

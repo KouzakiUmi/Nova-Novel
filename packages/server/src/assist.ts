@@ -1128,29 +1128,26 @@ export class CreativeAssistService {
     const matchQuoteEvidence = (quoteRaw: string): { quote: string; evidenceId: string } | undefined => {
       const trimmed = quoteRaw.trim();
       if (!trimmed) return undefined;
-      const matched = blockEvidence.find((item) => item.block.includes(trimmed) || trimmed.includes(item.block));
-      if (matched) return { quote: matched.block, evidenceId: matched.evidenceId };
-      if (scene.body.includes(trimmed) && blockEvidence[0]) {
-        return { quote: blockEvidence[0].block, evidenceId: blockEvidence[0].evidenceId };
-      }
-      return undefined;
+      const matches = blockEvidence.filter(item => item.block.includes(trimmed));
+      const matched = matches.length === 1 ? matches[0] : undefined;
+      return matched ? { quote: matched.block, evidenceId: matched.evidenceId } : undefined;
     };
 
-    const entities = this.knowledge.listEntities(project.projectId);
+    const entities = this.knowledge.listEntities(project.projectId).filter(entity => entity.routeId === scene.routeId && entity.reviewState === "confirmed");
     const payload = {
       schema: EXTRACT_LEDGER_SCHEMA,
       sceneId: scene.sceneId,
       sceneTitle: scene.title,
       storyTime: scene.storyTime ?? "",
       pov: scene.pov ?? "",
-      existingEntities: entities.map((e) => ({ entityId: e.entityId, name: e.name, type: e.type, aliases: e.aliases })),
+      existingEntities: entities.filter(entity => scene.entityIds.includes(entity.entityId) || [entity.name, ...entity.aliases].some(name => name && scene.body.includes(name)))
+        .slice(0, 80).map(e => ({ entityId: e.entityId, name: e.name, type: e.type, aliases: e.aliases })),
     };
 
     const { taskId, text: outputText } = await this.runStructuredTask(project.projectId, "consistency", payload, scene.sceneId);
     const parsed = parseJson(outputText);
-    const rawElements = Array.isArray(parsed.newElements) ? parsed.newElements : [];
-    const rawFacts = Array.isArray(parsed.factProposals) ? parsed.factProposals : [];
-    const rawEvents = Array.isArray(parsed.eventProposals) ? parsed.eventProposals : [];
+    const { newElements: rawElements, factProposals: rawFacts, eventProposals: rawEvents } = parsed;
+    if (!Array.isArray(rawElements) || !Array.isArray(rawFacts) || !Array.isArray(rawEvents)) throw new DomainError(502, "INVALID_AGENT_OUTPUT", "提取结果缺少元素、事实或事件列表，请重试本场");
 
     let filteredOutCount = 0;
     const newElements: ExtractedElementProposal[] = [];
@@ -1234,6 +1231,11 @@ export class CreativeAssistService {
       });
     }
 
+    const seenIds = new Set<string>();
+    for (const item of [...newElements, ...factProposals, ...eventProposals]) {
+      if (item.proposalId.length > 200 || seenIds.has(item.proposalId)) item.proposalId = newId("proposal");
+      seenIds.add(item.proposalId);
+    }
     const bundleBase = {
       taskId,
       sceneId: scene.sceneId,
@@ -1296,18 +1298,19 @@ export class CreativeAssistService {
       };
     });
     const payloadHash = stableHash({ projectId: project.projectId, sceneId: scene.sceneId, artifactId: artifact.artifactId, selectedProposalIds: selectedIds, proposalEdits: edits });
-    const cached = this.appliedAcceptances.get(input.acceptanceId);
+    const cached = this.db.inTransaction ? undefined : this.appliedAcceptances.get(input.acceptanceId);
     if (cached) {
       if (cached.payloadHash !== payloadHash) throw new DomainError(409, "IDEMPOTENCY_CONFLICT", "acceptanceId 已绑定其他提取采用内容");
       return cached.result as { entities: Entity[]; facts: FactAssertion[]; events: WorldEvent[]; revision?: Revision };
     }
 
     const sourceScene = this.store.getScene(scene.sceneId, artifact.value.revisionId);
-    if (sourceScene.body !== scene.body) throw new DomainError(409, "SCENE_CHANGED", "正文在提取后已修改，请重新执行「从本场提取设定」后再确认入库");
+    if (sourceScene.body !== scene.body || sourceScene.routeId !== scene.routeId || sourceScene.storyTime !== scene.storyTime || sourceScene.pov !== scene.pov || sourceScene.narrationOrder !== scene.narrationOrder) throw new DomainError(409, "SCENE_CHANGED", "正文或叙述坐标在提取后已修改，请重新执行「从本场提取设定」后再确认入库");
     this.knowledge.indexScene(scene, branch.headRevisionId);
     const currentEvidence = this.knowledge.listSceneEvidence?.(project.projectId, scene.sceneId, branch.headRevisionId)
       ?? this.store.listKnowledgeEvidence(project.projectId).filter(ev => ev.sceneId === scene.sceneId && ev.sourceRevisionId === branch.headRevisionId);
-    const originalEvidence = this.store.listKnowledgeEvidence(project.projectId).filter(ev => ev.sourceRevisionId === artifact.value.revisionId);
+    const originalEvidence = this.knowledge.listSceneEvidence?.(project.projectId, scene.sceneId, artifact.value.revisionId)
+      ?? this.store.listKnowledgeEvidence(project.projectId).filter(ev => ev.sceneId === scene.sceneId && ev.sourceRevisionId === artifact.value.revisionId);
     const rebind = <T extends { evidenceId: string; quote: string }>(proposal: T): T => {
       const original = originalEvidence.find(item => item.evidenceId === proposal.evidenceId);
       const matches = currentEvidence.filter(item => item.quote === proposal.quote && (!original?.blockId || item.blockId === original.blockId));
@@ -1327,7 +1330,7 @@ export class CreativeAssistService {
     // 元素、事实、事件与场景关联同事务写入：任一步失败整体回滚，不留半成品。
     const applyAll = this.db.transaction(() => {
       const nameToEntityId = new Map<string, string>();
-      for (const existing of this.knowledge.listEntities(project.projectId)) {
+      for (const existing of this.knowledge.listEntities(project.projectId).filter(entity => entity.routeId === scene.routeId)) {
         nameToEntityId.set(existing.name, existing.entityId);
         for (const alias of existing.aliases) nameToEntityId.set(alias, existing.entityId);
       }
@@ -1483,7 +1486,7 @@ export class CreativeAssistService {
     }
 
     const result = { entities: createdEntities, facts: createdFacts, events: createdEvents, ...(revision ? { revision } : {}) };
-    this.appliedAcceptances.set(input.acceptanceId, { payloadHash, result });
+    if (!this.db.inTransaction) this.appliedAcceptances.set(input.acceptanceId, { payloadHash, result });
     this.store.recordInteraction({
       projectId: project.projectId,
       sceneId: scene.sceneId,

@@ -791,3 +791,81 @@ test("导入提交后事实引用与当前证据快照同步更新", async () =>
     await env.close();
   }
 });
+
+test("已有作品可限定章节提取，失败暂停，按原句逐项审阅，重复提交与重开不重复入账", async () => {
+  const calls: string[] = [];
+  let fail = true;
+  const env = createTestEnv(payload => {
+    const title = String(payload.sceneTitle);
+    calls.push(title);
+    if (title === "乙" && fail) { fail = false; throw new Error("测试模型断开"); }
+    if (title === "丙") return JSON.stringify({ newElements: [], factProposals: [], eventProposals: [] });
+    const quote = title + "把钥匙放在桌上。";
+    return JSON.stringify({ newElements: [
+      { proposalId: "key", name: title + "的钥匙", aliases: [], quote },
+      { proposalId: "table", name: title + "的桌子", aliases: [], quote },
+      { proposalId: "fabricated", name: "虚构盒子", aliases: [], quote: "虚构开头" + quote },
+      { proposalId: "cross-block", name: "跨段", aliases: [], quote: quote + "\n\n灯灭了。" },
+    ], factProposals: [], eventProposals: [] });
+  });
+  try {
+    const base = await env.start();
+    const { project, revision } = env.store.importProject({ title: "后续分析", chapters: [
+      { title: "不参与", scenes: [{ title: "局外", body: "未选章节的正文" }] },
+      { title: "选中", scenes: ["甲", "乙", "丙"].map(t => ({ title: t, body: t + "把钥匙放在桌上。\n\n灯灭了。" })) },
+    ] });
+    const chapterId = env.store.listChapters(project.projectId, revision.revisionId)[1]!.chapterId;
+    const scope = { projectId: project.projectId, chapterIds: [chapterId] };
+    const post = (path: string, input: unknown) => fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+    assert.equal((await post("/api/ingest/start", { ...scope, chapterIds: [] })).status, 400);
+    assert.deepEqual(await (await post("/api/ingest/scope", scope)).json(), { scenes: 3 });
+    const started = await post("/api/ingest/start", { ...scope, compact: true });
+    const job = await started.json() as import("@nova-novel/shared").IngestSummary;
+    assert.equal(started.status, 201);
+    assert.equal(job.total, 3);
+    const path = "/api/ingest/" + job.runId;
+    const summary = async () => await (await fetch(base + path + "?summary=1")).json() as import("@nova-novel/shared").IngestSummary;
+    async function waitFor(status: string) {
+      for (let n = 0; n < 100; n++) {
+        const s = await summary();
+        if (s.status === status && !s.active) return s;
+        await new Promise(r => setTimeout(r, 10));
+      }
+      assert.fail("未达到目标状态 " + status);
+    }
+    const paused = await waitFor("paused");
+    assert.equal(paused.firstFailure?.title, "乙");
+    assert.deepEqual(calls, ["甲", "乙"]);
+    assert.equal((await post("/api/ingest/start", { ...scope, compact: true })).status, 409);
+    assert.equal((await fetch(base + path + "/review?projectId=" + env.project.projectId)).status, 404);
+    const runs = await (await fetch(base + "/api/ingest/runs?projectId=" + project.projectId)).json() as { runs: {runId: string}[] };
+    assert.equal(runs.runs[0]?.runId, job.runId);
+    const review = async () => ((await (await fetch(base + path + "/review")).json()) as { scene: import("@nova-novel/shared").IngestReviewScene }).scene;
+    const a = await review();
+    assert.equal(a.title, "甲");
+    assert.equal(a.bundle.filteredOutCount, 2);
+    assert.equal(a.bundle.newElements.length, 2);
+    const acceptA = { ...scope, sceneId: a.sceneId, selectedProposalIds: ["key"] };
+    assert.equal((await post(path + "/decide", acceptA)).status, 200);
+    assert.equal((await post(path + "/decide", acceptA)).status, 200);
+    assert.equal((await post(path + "/decide", { ...acceptA, selectedProposalIds: ["table"] })).status, 409);
+    assert.deepEqual(env.knowledge.listEntities(project.projectId).map(e => e.name), ["甲的钥匙"]);
+    assert.equal((await post(path + "/resume?summary=1", scope)).status, 200);
+    const ready = await waitFor("review");
+    assert.equal(ready.reviewed, 2, "零提案场景自动完成");
+    assert.deepEqual(calls, ["甲", "乙", "乙", "丙"]);
+    const b = await review();
+    assert.equal(b.title, "乙");
+    const head = env.store.getBranch(project.activeBranchId).headRevisionId;
+    env.store.saveScene(b.sceneId, { baseRevisionId: head, patch: { storyTime: "第八天" } });
+    const acceptB = { projectId: project.projectId, sceneId: b.sceneId, selectedProposalIds: ["key"] };
+    assert.equal((await post(path + "/decide", acceptB)).status, 409);
+    assert.equal((await summary()).firstFailure?.sceneId, b.sceneId);
+    assert.equal((await post(path + "/resume?summary=1", scope)).status, 200);
+    await waitFor("review");
+    assert.deepEqual(calls, ["甲", "乙", "乙", "丙", "乙"]);
+    assert.equal((await post(path + "/decide", acceptB)).status, 200);
+    assert.equal((await summary()).status, "done");
+    assert.deepEqual(env.knowledge.listEntities(project.projectId).map(e => e.name).sort(), ["甲的钥匙", "乙的钥匙"].sort());
+  } finally { await env.close(); }
+});

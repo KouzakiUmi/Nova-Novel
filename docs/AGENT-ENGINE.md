@@ -239,3 +239,18 @@ JSON 解析失败时，任务失败并保留原始产物，不把原文硬塞进
 - `POST /api/assist/extract-ledger`：针对指定 `sceneId`（或章节内已采用正文），扫描并输出 JSON `{ newElements[], factProposals[], eventProposals[] }`，每项必须携带正文原句 `quote`。
 - **宿主防幻觉校验**：宿主在目标场景当前修订的正文段落中精确核对 `quote`，计算确定性 `evidenceId`；若 `quote` 在正文中不存在，则拒绝作为有效证据入库。
 - `POST /api/assist/extract-ledger/apply`：请求必须携带 `{ projectId, sceneId, artifactId, selectedProposalIds, proposalEdits?, acceptanceId }`。宿主从冻结 `extracted_ledger` 产物取回提案，按选中项和允许字段编辑合并；`proposalId`、`quote`、`evidenceId` 不可由客户端改写。可分批采用同一产物，acceptanceId 与选集和修改内容绑定。元素、事实（`manuscript` 来源 + `evidenceId`）与状态事件在同一 SQLite 事务中写入；为关联元素推进修订时，证据与事实/事件引用同步重绑到新修订，并重建该修订索引，保证入库事实立即进入检索与一致性检查。仅换修订但正文未变时按区块与原句重绑，正文变化后拒绝旧提案。
+
+### 12.6 既有作品的批量提取与审阅
+
+作品分析和导入完成页共用提取面板。作者可以选择全书当前路线或指定章节。面板先显示有正文的场景数，再允许启动。服务端冻结分支、场景顺序以及各场的正文、路线、视角、故事时间与叙述顺序指纹。服务未配置模型时，作者仍可打开已有候选并审阅。
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/ingest/scope`、`POST /api/ingest/start` | 作品 ID 和可选章节 ID 数组使用同一范围规则。省略范围表示全书，空数组返回输入错误。启动时传 `compact: true` 返回运行摘要。 |
+| `GET /api/ingest/runs?projectId=…`、`GET /api/ingest/:id?summary=1` | 查回当前分支的运行并轮询计数，只在打开审阅时另取一场提案。 |
+| `POST /api/ingest/:id/cancel`、`resume`、`skip-failure`、`discard` | 暂停后等当前场结束。首次模型失败即停止派发，可以重试失败场、跳过该场或结束剩余任务。 |
+| `GET /api/ingest/:id/review`、`POST /api/ingest/:id/decide` | 逐场展示候选及原文。提交场景 ID 和选中的提案 ID，空选集明确跳过。零提案场景直接完成。 |
+
+新运行保存在作品 SQLite 的 `ingest_jobs` 与 `ingest_items`。每场独立写入检查点，作者决策、账本变更和采用记录在同一事务中提交。重复提交相同选择可以取回结果；若指纹已变化，只有重新提取后才能采用。任务进度不会随作品 JSON 备份迁移。
+
+服务重启会把中断的运行置为暂停，等作者继续。首次启动时逐个迁移原有 run 文件并保留原文件，损坏的文件不会中断其他迁移。缺少来源版本的旧候选须重新提取。历史客户端仍可读取原有运行详情、确认整批采用。

@@ -1,0 +1,23 @@
+.ingest-review {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.ingest-review h3, .ingest-review p { margin: 0; }
+.ingest-review p { color: var(--ink-soft); line-height: 1.6; }
+.ingest-review > button { justify-self: start; }
+.ingest-review button {
+  padding: 6px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--white);
+  color: var(--ink);
+}
+.ingest-review button:hover:enabled { border-color: var(--green); }
+.ingest-review button:disabled { opacity: .55; }
+.ingest-review .button-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ingest-proposals { min-width: 0; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
+.ingest-proposals legend { font-weight: 600; padding: 0 4px; }
+.ingest-proposal { display: flex; align-items: flex-start; gap: 8px; }
+.ingest-proposal input { flex: none; width: auto; margin-top: 4px; }
+.ingest-proposal q { display: block; margin: 3px 0 8px; color: var(--ink-soft); font-family: var(--manuscript-font); white-space: pre-wrap; overflow-wrap: anywhere; }
