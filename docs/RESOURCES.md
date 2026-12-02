@@ -24,6 +24,8 @@
 
 ### 1.2 Pi 官方仓库与 RPC 契约
 
+2026-12-02 的宿主使用进程内 Pi 1.7.0。下面保留 2026-10-27 对 RPC 的调研记录。现行适配和验证以[引擎契约](AGENT-ENGINE.md)与[目标版本 SDK 文档](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/sdk.md)为准。
+
 - 来源（已读原文）：仓库 <https://github.com/earendil-works/pi>（旧 badlogic/pi-mono 路径重定向至此）；RPC 文档按 v1.4.0 标签读取 <https://github.com/earendil-works/pi/blob/v1.4.0/packages/coding-agent/docs/rpc.md>
 - 可借鉴 / 建议采用：MIT 的 Agent 工具箱 monorepo，含 pi-ai（多供应商 LLM API）、pi-agent-core（工具调用与状态）、pi-durable（会话、任务与文档运行时）、pi-coding-agent（交互式 CLI）、pi-tui、pi-telemetry 等包。RPC 契约（以 v1.4.0 为准）：`pi --mode rpc --no-session` 把 Pi 作为长驻子进程，stdin / stdout 上跑严格 JSONL 记录，分为 Command（stdin）、response、Session event、Extension UI record 四类；命令可带 id，响应回带同一 id，命令处理异步，客户端须按 id 关联而非按到达顺序；`prompt` 响应的 disposition 只表示提示被接受、排队或处理，不代表模型工作已完成，须继续消费事件，`agent_end` 表示一次底层运行结束而 `agent_settled` 才表示 Pi 不会自行继续；stdout 专用于协议记录，诊断与日志走 stderr；读取须只按 LF 分帧，不能把 Unicode 换行分隔符当作记录边界；关闭 stdin 请求有序退出。文档另提供进程内 SDK（Node / Bun）与导出的 TypeScript RpcClient 两种形态。建议本平台按“子进程 + JSONL 命令/事件 + ID 关联”集成；agent_settled 只表示运行静止，任务成功还须核验中断状态、错误和产物。
 - 许可与限制：MIT。仓库说明 Pi 本身不含内置的文件系统、进程、网络与凭据权限系统，需要更强边界时应自行容器化或沙箱化；本平台的权限与审批由宿主实现承担。本机可获取的版本元数据为 1.4.0，本文所引 RPC 契约即取自该版本标签，其他版本契约须重新核对，不以最新版代替。

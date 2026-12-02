@@ -5,12 +5,13 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const directory = await mkdtemp(join(tmpdir(), "nova-longform-backup-"));
 const token = randomUUID();
 const service = spawn(process.execPath, ["packages/server/dist/index.js"], {
+  windowsHide: true,
   env: { ...process.env, NOVA_NOVEL_DATA_DIR: directory, NOVA_NOVEL_DB_PATH: join(directory, "novel.sqlite"), NOVA_NOVEL_PORT: "0", NOVA_NOVEL_PAIR_TOKEN: token },
   stdio: ["ignore", "pipe", "inherit"],
 });
@@ -68,5 +69,8 @@ try {
   clearTimeout(startup);
   service.kill();
   await stopped;
-  await rm(directory, { recursive: true, force: true });
+  const target = resolve(directory);
+  assert.equal(dirname(target), resolve(tmpdir()));
+  assert.ok(target.startsWith(resolve(tmpdir(), "nova-longform-backup-")));
+  await rm(target, { recursive: true, force: true });
 }
