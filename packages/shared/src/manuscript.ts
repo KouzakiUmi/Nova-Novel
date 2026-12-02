@@ -37,6 +37,14 @@ function isSeparator(line: string): boolean {
   return text === "---" || text === "***" || text === "* * *";
 }
 
+function sceneText(lines: string[]): string {
+  let from = 0;
+  let to = lines.length;
+  while (from < to && !lines[from]!.trim()) from++;
+  while (to > from && !lines[to - 1]!.trim()) to--;
+  return lines.slice(from, to).join("\n");
+}
+
 /** 本地确定性分章：Markdown 标题按内容判定层级，目录与元信息跳过，正文保持原文。 */
 export function parseManuscript(input: string): { chapters: ImportedChapterDraft[] } {
   if (typeof input !== "string" || input.length > MANUSCRIPT_TEXT_MAX) throw new ManuscriptError(400, "INVALID_INPUT", `导入文本必须是文字且不超过 ${(MANUSCRIPT_TEXT_MAX / 10000).toFixed(0)} 万字符`);
@@ -48,7 +56,7 @@ export function parseManuscript(input: string): { chapters: ImportedChapterDraft
   let skippingToc = false;
   let sawChapter = false;
   const pushScene = () => {
-    const text = body.join("\n").trim();
+    const text = sceneText(body);
     if (text) chapter.scenes.push({ title: sceneTitle, body: text });
     body = [];
   };
@@ -72,8 +80,9 @@ export function parseManuscript(input: string): { chapters: ImportedChapterDraft
       }
       if (skippingToc) continue;
       if (isSceneHeading(title)) { pushScene(); sceneTitle = title; continue; }
-      // 一级标题且尚未出现章节：兼容“# 书名 / # 第一章”的旧导出；其余分组标题不混入正文。
-      if (/^#\s+/.test(trimmed) && !sawChapter) { pushChapter(); chapter.title = title; sceneTitle = "第一场"; continue; }
+      // Nova 的 Markdown 导出用一级标题标章、二级标题标场，作者可自由命名。
+      if (/^#\s+/.test(trimmed)) { pushChapter(); chapter.title = title; sceneTitle = "第一场"; continue; }
+      if (/^##\s+/.test(trimmed)) { pushScene(); sceneTitle = title; continue; }
       continue;
     }
     if (skippingToc) continue;
@@ -117,7 +126,7 @@ export function summarizeManuscript(chapters: ImportedChapterDraft[], aiUsed: bo
 }
 
 export interface HeadingCandidate { line: number; text: string; before: string; after: string }
-/** 仅靠空行与长度推测的宽松标题候选（供结构推断与 AI 补充），限制数量控制规模。 */
+/** 仅靠空行与长度推测的宽松标题候选，用于本机分章。 */
 export function looseHeadingCandidates(input: string): HeadingCandidate[] {
   return splitHeadingCandidates(input).loose;
 }
@@ -184,7 +193,7 @@ function sliceAtHeadings(lines: string[], marks: (HeadingDecision & { title: str
   let sceneTitle = "第一场";
   let body: string[] = [];
   const pushScene = () => {
-    const text = body.join("\n").trim();
+    const text = sceneText(body);
     if (text) chapter.scenes.push({ title: sceneTitle, body: text });
     body = [];
   };
@@ -215,7 +224,7 @@ function sliceAtHeadings(lines: string[], marks: (HeadingDecision & { title: str
 
 /** 章节草稿重建为正文文本：用于“剩余文本继续分”与局部重切。 */
 export function manuscriptAsText(chapters: ImportedChapterDraft[]): string {
-  return chapters.map(chapter => `${chapter.title}\n\n${chapter.scenes.map(scene => scene.body).join("\n\n")}`).join("\n\n");
+  return chapters.map(chapter => [`# ${chapter.title}`, ...chapter.scenes.flatMap(scene => [`## ${scene.title}`, scene.body])].join("\n\n")).join("\n\n");
 }
 
 const utf8 = new TextEncoder();

@@ -173,3 +173,8 @@ test("local parsing keeps the last chapter and last scene beyond the single HTTP
   assert.deepEqual(plan[1]?.chapters.map(c => [c.title, c.scenes.length]), [["第1章", 2], ["第1章", 1]]);
   assert.equal(parseManuscript("# 第1章\n\n" + duplicate.scenes[0]!.body).chapters[0]?.scenes[0]?.body, duplicate.scenes[0]!.body);
 });
+
+test("remaining Markdown keeps custom chapter and scene names and the author's paragraph indentation", () => {
+  const chapters = [{ title: "霜灯", scenes: [{ title: "月下旧信", body: "　　屋前无人。\n\n> 借灯一夜。" }] }];
+  assert.deepEqual(parseManuscript("# 霜灯\n\n## 月下旧信\n\n　　屋前无人。\n\n> 借灯一夜。\n").chapters, chapters);
+});
