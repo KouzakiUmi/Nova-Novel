@@ -10,6 +10,7 @@ import { DomainError, EXAMPLE_IDEAS, requiredString, versionNumber } from "./dom
 import { DomainStore, sceneBodyEvidence, type ChangeSetInput } from "./store.js";
 import { readElementBacklinks } from "./element-backlinks.js";
 import { analyzeManuscript } from "./manuscript-analysis.js";
+import { manuscriptLedger } from "./manuscript-ledger.js";
 import { newId, stableHash } from "./utils.js";
 import { parseStoryOrderFromTime } from "./knowledge/index.js";
 import { querySceneContext } from "./knowledge/scene-context.js";
@@ -212,6 +213,7 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
     if (method === "GET" && path === "/api/appearance") { json(response, 200, readAppearanceSettings(appearanceDir)); return; }
     if (method === "GET" && path === "/api/health") { json(response, 200, { ok: true, storage: "sqlite", connection: pi.getConnection() }); return; }
     if (method === "GET" && path === "/api/manuscript-analysis") { json(response, 200, analyzeManuscript(store, url.searchParams)); return; }
+    if (method === "GET" && path === "/api/manuscript-ledger") { json(response, 200, manuscriptLedger(store, url.searchParams)); return; }
     const backlinks = path.match(/^\/api\/elements\/([^/]+)\/backlinks$/);
     if (method === "GET" && backlinks) {
       json(response, 200, readElementBacklinks(store, requiredString(url.searchParams.get("projectId"), "projectId"),
@@ -622,11 +624,14 @@ export function createApp({ store, knowledge, workflow, pi, guide, workflowGuide
         return fact.value === targetValue;
       };
       const write = store.db.transaction(() => {
+        const contentChanged = kind !== current.kind || sceneId !== current.sceneId || storyTime !== current.storyTime || storyOrder !== current.storyOrder ||
+          fromValue !== current.fromValue || toValue !== current.toValue || location !== current.location;
         knowledge.addEvent!({
           eventId, projectId, kind, ...(sceneId ? { sceneId } : {}), routeId: current.routeId,
           ...(storyTime ? { storyTime } : {}), storyOrder, subjectId: entityId,
           ...(fromValue ? { fromValue } : {}), ...(toValue !== undefined ? { toValue } : {}), ...(location ? { location } : {}),
           reviewState: reviewState as WorldEvent["reviewState"], evidenceIds: current.evidenceIds,
+          sourceKind: contentChanged ? "author_setting" : current.sourceKind,
         });
         if (entity.type === "secret") {
           const existingBoundaries = knowledge.listFacts(projectId).filter(fact => boundaryMatches(fact, current.kind, current.storyOrder, current.toValue ?? ""));

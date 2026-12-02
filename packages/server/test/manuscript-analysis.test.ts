@@ -29,7 +29,7 @@ test("本地分析区分正文提及、作者设定和仍有效的账本引文�
   const source = proofs.find(e => e.blockId === scenes[0]!.sceneId + "_b2")!;
   const fact = { ...confirmed, subjectId: person, semanticType: "world_fact" as const, predicate: "携带物", value: "银扣", evidenceIds: [source.evidenceId] };
   knowledge.addFact({ ...fact, sourceKind: "manuscript" });
-  knowledge.addEvent({ ...confirmed, subjectId: person, kind: "item.receive", storyOrder: 1, evidenceIds: [source.evidenceId] });
+  knowledge.addEvent({ ...confirmed, sourceKind: "manuscript", subjectId: person, kind: "item.receive", storyOrder: 1, evidenceIds: [source.evidenceId] });
   knowledge.addFact({ ...fact, evidenceIds: proofs.map(e => e.evidenceId) }); // 编辑为作者设定后仍可保留历史引用。
   knowledge.addFact({ ...fact, sourceKind: "manuscript", reviewState: "candidate", evidenceIds: proofs.map(e => e.evidenceId) });
   const server = createApp({

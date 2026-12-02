@@ -1,5 +1,6 @@
 export * from "./manuscript.js";
 export type * from "./ingest-review.js";
+export type * from "./manuscript-ledger.js";
 export type { ManuscriptCounts, ManuscriptBin, ManuscriptAnalysis, ManuscriptAnalysisScene } from "./manuscript-analysis.js";
 export type { ElementBacklink, ElementBacklinkPage } from "./element-backlinks.js";
 export * from "./next-action.js";
@@ -181,6 +182,7 @@ export interface WorldEvent {
   fromValue?: string;
   toValue?: string;
   location?: string;
+  sourceKind?: "author_setting" | "manuscript";
   reviewState: ReviewState;
   evidenceIds: Id[];
 }

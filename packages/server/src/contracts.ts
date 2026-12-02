@@ -83,6 +83,7 @@ export interface KnowledgeService {
     toValue?: string;
     location?: string;
     reviewState: WorldEvent["reviewState"];
+    sourceKind?: WorldEvent["sourceKind"];
     evidenceIds?: string[];
   }): string;
 }

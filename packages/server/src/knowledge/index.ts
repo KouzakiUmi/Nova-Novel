@@ -131,6 +131,7 @@ interface EventRow {
   to_value: string | null;
   location: string | null;
   review_state: string;
+  source_kind: WorldEvent["sourceKind"] | null;
   evidence_ids: string;
 }
 
@@ -229,6 +230,7 @@ CREATE TABLE IF NOT EXISTS kw_world_events (
   from_value TEXT,
   to_value TEXT,
   location TEXT,
+  source_kind TEXT,
   review_state TEXT NOT NULL,
   evidence_ids TEXT NOT NULL DEFAULT '[]'
 );
@@ -421,6 +423,7 @@ export interface AddEventArgs {
   toValue?: string | undefined;
   location?: string | undefined;
   reviewState: WorldEvent["reviewState"];
+  sourceKind?: WorldEvent["sourceKind"];
   evidenceIds?: string[] | undefined;
 }
 
@@ -491,6 +494,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
   constructor(db: SqliteDatabase) {
     this.db = db;
     db.exec(SCHEMA_SQL);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('kw_world_events') WHERE name='source_kind'").get()) db.exec("ALTER TABLE kw_world_events ADD COLUMN source_kind TEXT");
     try {
       db.exec(FTS_SQL);
       db.prepare("INSERT INTO kw_fts(kw_fts) VALUES ('optimize')").run();
@@ -617,17 +621,17 @@ export class SqliteKnowledgeService implements KnowledgeService {
     const eventId = args.eventId ?? newId("ev");
     this.run(
       `INSERT INTO kw_world_events (event_id, project_id, kind, scene_id, route_id, story_time, story_order,
-         subject_id, from_value, to_value, location, review_state, evidence_ids)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         subject_id, from_value, to_value, location, review_state, evidence_ids, source_kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(event_id) DO UPDATE SET
          kind=excluded.kind, scene_id=excluded.scene_id, route_id=excluded.route_id, story_time=excluded.story_time,
          story_order=excluded.story_order, subject_id=excluded.subject_id, from_value=excluded.from_value,
          to_value=excluded.to_value, location=excluded.location, review_state=excluded.review_state,
-         evidence_ids=excluded.evidence_ids`,
+         evidence_ids=excluded.evidence_ids, source_kind=excluded.source_kind`,
       eventId, args.projectId, args.kind, args.sceneId ?? null, args.routeId,
       args.storyTime ?? null, args.storyOrder ?? null, args.subjectId,
       args.fromValue ?? null, args.toValue ?? null, args.location ?? null,
-      args.reviewState, JSON.stringify(args.evidenceIds ?? []),
+      args.reviewState, JSON.stringify(args.evidenceIds ?? []), args.sourceKind ?? (args.evidenceIds?.length ? "manuscript" : "author_setting"),
     );
     return eventId;
   }
@@ -959,6 +963,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
       subjectId: row.subject_id,
       reviewState: row.review_state as WorldEvent["reviewState"],
       evidenceIds: parseJsonArray(row.evidence_ids),
+      sourceKind: row.source_kind ?? (parseJsonArray(row.evidence_ids).length ? "manuscript" : "author_setting"),
     };
     if (row.scene_id !== null) base.sceneId = row.scene_id;
     if (row.story_time !== null) base.storyTime = row.story_time;
@@ -1161,7 +1166,20 @@ export class SqliteKnowledgeService implements KnowledgeService {
    * 未绑定场景的事件视为作者直接设定，始终有效。revisionId 未给出时不按修订过滤。
    */
   private eventAuthoritative(ev: EventRow, revisionId?: string, narrationOrder: number | null = null): boolean {
-    if (ev.scene_id === null || revisionId === undefined) return true;
+    if (revisionId === undefined) return true;
+    const evidence = parseJsonArray(ev.evidence_ids);
+    if (ev.source_kind === "manuscript" || (ev.source_kind == null && evidence.length)) {
+      return evidence.some(id => {
+        const row = this.get<EvidenceRow>("SELECT * FROM kw_evidence WHERE evidence_id=?", id);
+        if (!row?.scene_id || (ev.scene_id !== null && row.scene_id !== ev.scene_id)) return false;
+        const ref = this.get<SceneRefRow>("SELECT * FROM kw_scene_refs WHERE project_id=? AND revision_id=? AND route_id=? AND scene_id=?", ev.project_id, revisionId, ev.route_id, row.scene_id);
+        if (!ref || !this.evidenceSourceCompatible(row, ref)) return false;
+        if (narrationOrder === null) return true;
+        const order = this.narrationAt(revisionId, row.scene_id, ref.narration_order);
+        return order !== null && order <= narrationOrder;
+      });
+    }
+    if (ev.scene_id === null) return true;
     const ref = this.get<SceneRefRow>(
       "SELECT narration_order FROM kw_scene_refs WHERE project_id = ? AND route_id = ? AND revision_id = ? AND scene_id = ?",
       ev.project_id, ev.route_id, revisionId, ev.scene_id,
@@ -1278,7 +1296,7 @@ export class SqliteKnowledgeService implements KnowledgeService {
         }
         if (ev.kind === "item.move_location") entry.location = ev.to_value ?? ev.location;
         entry.stateKnown = true;
-        for (const evId of parseJsonArray(ev.evidence_ids)) {
+        for (const evId of ev.source_kind === "author_setting" ? [] : parseJsonArray(ev.evidence_ids)) {
           const quote = evidenceQuote(evId);
           if (quote !== null) entry.evidenceQuotes.push(quote);
         }

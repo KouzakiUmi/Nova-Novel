@@ -107,6 +107,7 @@ export function parseBackup(value: unknown): NovaBackup {
   const events = backup.events as Array<Record<string, unknown>>;
   for (const [index, event] of events.entries()) {
     if (!event || typeof event !== "object") throw new DomainError(400, "INVALID_BACKUP", `事件 #${index + 1} 格式无效`);
+    if (event.sourceKind !== undefined && !["author_setting", "manuscript"].includes(String(event.sourceKind))) throw new DomainError(400, "INVALID_BACKUP", `事件 #${index + 1} 的来源无效`);
     if (!Array.isArray(event.evidenceIds)) throw new DomainError(400, "INVALID_BACKUP", `事件 #${index + 1} 的 evidenceIds 必须是数组`);
     if (event.evidenceIds.some(id => typeof id !== "string")) throw new DomainError(400, "INVALID_BACKUP", `事件 #${index + 1} 的 evidenceIds 含非法项`);
   }

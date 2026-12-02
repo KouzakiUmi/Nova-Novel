@@ -10,7 +10,7 @@ function zeroCounts(): ManuscriptCounts {
   return { sceneCount: 0, wordCount: 0, mentionSceneCount: 0, citedSceneCount: 0, citedParagraphCount: 0 };
 }
 
-function parameter(params: URLSearchParams, key: string, fallback: number, min: number, max: number): number {
+export function manuscriptParameter(params: URLSearchParams, key: string, fallback: number, min: number, max: number): number {
   const raw = params.get(key);
   if (raw === null) return fallback;
   const value = Number(raw);
@@ -47,9 +47,7 @@ function resolveMatch(store: DomainStore, projectId: string, routeId: string, pa
   return { terms, ambiguousTerms: collisions.map(row => row.term) };
 }
 
-/** Author-facing local statistics. Numeric chapter parameters are positions in the
- * ordered project directory; an empty chapter still occupies a column. */
-export function analyzeManuscript(store: DomainStore, params: URLSearchParams): ManuscriptAnalysis {
+export function manuscriptRange(store: DomainStore, params: URLSearchParams) {
   const projectId = requiredString(params.get("projectId"), "projectId");
   const routeId = requiredString(params.get("routeId"), "routeId");
   const revisionId = requiredString(params.get("revisionId"), "revisionId");
@@ -60,8 +58,14 @@ export function analyzeManuscript(store: DomainStore, params: URLSearchParams): 
   const manifest = store.getManifest(head);
   const chapters = [...manifest.chapters].sort((a, b) => a.order - b.order);
   const totalChapters = chapters.length;
-  const fromChapter = parameter(params, "fromChapter", totalChapters ? 1 : 0, 1, totalChapters);
-  const toChapter = parameter(params, "toChapter", totalChapters, fromChapter, totalChapters);
+  const fromChapter = manuscriptParameter(params, "fromChapter", totalChapters ? 1 : 0, 1, totalChapters);
+  const toChapter = manuscriptParameter(params, "toChapter", totalChapters, fromChapter, totalChapters);
+  return { projectId, routeId, revisionId, chapters, manifest, totalChapters, fromChapter, toChapter };
+}
+
+/** Numeric chapter parameters are positions in the ordered directory, including empty chapters. */
+export function analyzeManuscript(store: DomainStore, params: URLSearchParams): ManuscriptAnalysis {
+  const { projectId, routeId, revisionId, chapters, manifest, totalChapters, fromChapter, toChapter } = manuscriptRange(store, params);
   const width = Math.max(1, Math.ceil((toChapter - fromChapter + 1) / MAX_BINS));
   const bins: ManuscriptBin[] = [];
   const binByChapter = new Map<string, ManuscriptBin>();
@@ -77,7 +81,7 @@ export function analyzeManuscript(store: DomainStore, params: URLSearchParams): 
   const settings = store.db.prepare("SELECT count(*) AS n FROM kw_facts WHERE project_id=? AND route_id=? AND review_state='confirmed' AND source_kind='author_setting'").get(projectId, routeId) as { n: number };
   const result: ManuscriptAnalysis = { projectId, routeId, revisionId, totalChapters, fromChapter, toChapter, bins, totals: zeroCounts(), match, authorSettingCount: settings.n };
   const drill = params.get("drillChapterId") ?? (fromChapter === toChapter ? chapters[fromChapter - 1]?.chapterId : undefined);
-  const offset = parameter(params, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
+  const offset = manuscriptParameter(params, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
   if (drill) {
     if (!binByChapter.has(drill)) throw new DomainError(400, "SCOPE_MISMATCH", "详情章节不在当前范围内");
     const index = chapters.findIndex(chapter => chapter.chapterId === drill);

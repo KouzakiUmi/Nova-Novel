@@ -3,7 +3,7 @@ import { parseStoryOrderFromTime } from "./knowledge/index.js";
 import type { DomainStore } from "./store.js";
 import { sha256 } from "./utils.js";
 
-interface Citation {
+export interface CitationReference {
   evidence_id: string;
   scene_id: string;
   block_id: string;
@@ -32,23 +32,22 @@ export function findMention(body: string, names: string[]): ElementBacklink["men
   if (matched) return { name: matched, excerpt: excerpt(body, first) };
 }
 
-function findCitation(scene: Scene, references: Citation[], quoteMatches: (id: string, quote: string) => boolean): ElementBacklink["citation"] {
+export function* verifiedParagraphs<T extends CitationReference>(scene: Scene, references: T[], quoteMatches: (id: string, quote: string) => boolean) {
   const hash = sha256(scene.body);
   const storyOrder = parseStoryOrderFromTime(scene.storyTime) ?? null;
   const paragraphs = scene.body.split(/\n{2,}/).map(text => text.trim()).filter(Boolean);
-  const matches = new Set<number>();
+  const checked = new Map<string, boolean>();
   for (const ref of references) {
     if (ref.body_hash !== hash || ref.narration_order !== scene.narrationOrder || ref.story_order !== storyOrder) continue;
     const ordinal = Number(ref.block_id.slice(scene.sceneId.length + 2));
     const paragraph = paragraphs[ordinal - 1];
-    if (ref.block_id === scene.sceneId + "_b" + ordinal && paragraph && sha256(paragraph) === ref.content_hash && quoteMatches(ref.evidence_id, paragraph)) {
-      matches.add(ordinal);
+    if (ref.block_id !== scene.sceneId + "_b" + ordinal || !paragraph) continue;
+    let valid = checked.get(ref.evidence_id);
+    if (valid === undefined) {
+      valid = sha256(paragraph) === ref.content_hash && quoteMatches(ref.evidence_id, paragraph);
+      checked.set(ref.evidence_id, valid);
     }
-  }
-  if (matches.size) {
-    const first = [...matches].reduce((a, b) => Math.min(a, b));
-    const text = paragraphs[first - 1]!;
-    return { excerpt: excerpt(text), quote: text.slice(0, 100), blockId: scene.sceneId + "_b" + first, paragraph: first, count: matches.size };
+    if (valid) yield { ordinal, paragraph, ref };
   }
 }
 
@@ -56,21 +55,22 @@ function findCitation(scene: Scene, references: Citation[], quoteMatches: (id: s
  * history links after edits, so they do not establish manuscript coverage. */
 export function manuscriptCitations(store: DomainStore, projectId: string, routeId: string, entityId?: string) {
   const references = store.db.prepare(`
-    WITH cited(id) AS (
-      SELECT j.value FROM kw_facts f, json_each(f.evidence_ids) j
+    WITH cited(id,scene_hint) AS (
+      SELECT j.value, NULL FROM kw_facts f, json_each(f.evidence_ids) j
       WHERE f.project_id=@projectId AND f.route_id=@route AND f.review_state='confirmed'
         AND f.source_kind='manuscript' AND (@entityId IS NULL OR f.subject_id=@entityId OR f.value_entity_id=@entityId OR f.holder_id=@entityId)
       UNION
-      SELECT j.value FROM kw_world_events w, json_each(w.evidence_ids) j
-      WHERE w.project_id=@projectId AND w.route_id=@route AND w.review_state='confirmed' AND (@entityId IS NULL OR w.subject_id=@entityId)
+      SELECT j.value, w.scene_id FROM kw_world_events w, json_each(w.evidence_ids) j
+      WHERE w.project_id=@projectId AND w.route_id=@route AND w.review_state='confirmed' AND coalesce(w.source_kind,'manuscript')='manuscript' AND (@entityId IS NULL OR w.subject_id=@entityId)
     )
     SELECT e.evidence_id, e.scene_id, e.block_id, e.content_hash, src.body_hash, src.narration_order, src.story_order
     FROM cited JOIN kw_evidence e ON e.evidence_id=cited.id
     JOIN kw_scene_refs src ON src.revision_id=e.source_revision_id AND src.scene_id=e.scene_id
       AND src.project_id=e.project_id AND src.route_id=e.route_id
     WHERE e.project_id=@projectId AND e.route_id=@route AND e.source_kind='manuscript' AND e.block_id IS NOT NULL
-  `).iterate({ projectId, route: routeId, entityId: entityId ?? null }) as Iterable<Citation>;
-  const byScene = new Map<string, Citation[]>();
+      AND (cited.scene_hint IS NULL OR cited.scene_hint=e.scene_id)
+  `).iterate({ projectId, route: routeId, entityId: entityId ?? null }) as Iterable<CitationReference>;
+  const byScene = new Map<string, CitationReference[]>();
   const match = store.db.prepare("SELECT 1 FROM kw_evidence WHERE evidence_id=? AND quote=?");
   const quoteMatches = (id: string, quote: string) => Boolean(match.get(id, quote));
   for (const ref of references) {
@@ -81,6 +81,13 @@ export function manuscriptCitations(store: DomainStore, projectId: string, route
 
   return (scene: Scene): ElementBacklink["citation"] => {
     const refs = byScene.get(scene.sceneId);
-    if (refs) return findCitation(scene, refs, quoteMatches);
+    if (!refs) return;
+    const matched = new Map<number, string>();
+    for (const { ordinal, paragraph } of verifiedParagraphs(scene, refs, quoteMatches)) matched.set(ordinal, paragraph);
+    if (matched.size) {
+      const first = [...matched.keys()].reduce((a, b) => Math.min(a, b));
+      const text = matched.get(first)!;
+      return { excerpt: excerpt(text), quote: text.slice(0, 100), blockId: scene.sceneId + "_b" + first, paragraph: first, count: matched.size };
+    }
   };
 }
